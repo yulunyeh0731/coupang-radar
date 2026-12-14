@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.0
+// @version      3.1
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -139,12 +139,13 @@
       scan.outlet[q] = (await searchPage(q, true, scan, exclude)).filter((x) => x.condLow);
       await sleep(DELAY_MS);
     }
-    // 追蹤清單：搜尋後只留商品名稱包含指定字詞（不分大小寫）的酷澎直售商品
+    // 追蹤清單：搜尋後只留商品名稱包含指定字詞（不分大小寫）的商品；含第三方賣家，並標記出來
     for (const w of (kw && kw.watch) || []) {
       if (scan.blocked) break;
       const must = (w.must || []).map((m) => m.toLowerCase());
       scan.watch[w.q] = (await searchPage(w.q, false, scan, null, 36))
-        .filter((x) => x.direct && must.every((m) => x.name.toLowerCase().includes(m)));
+        .filter((x) => must.every((m) => x.name.toLowerCase().includes(m)))
+        .map((x) => ({ ...x, grade: x.direct ? '' : '第三方賣家' }));
       await sleep(DELAY_MS);
     }
     scan.sec = Math.round((Date.now() - t0) / 1000);

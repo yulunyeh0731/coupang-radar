@@ -227,7 +227,7 @@ function watchSection() {
         <div class="name">${esc(best.name)}</div>
         <div class="sub">${gapHtml}<span>${others}</span>${spark(best.spark)}</div>
       </div>
-      <div class="tag">${sticker(best)}<div class="price"><small>$</small>${money(best.lastPrice)}</div>${best.days >= 2 && best.minPrice < best.lastPrice ? `<div class="grade">最低曾 $${money(best.minPrice)}</div>` : ''}</div>
+      <div class="tag">${sticker(best)}<div class="price"><small>$</small>${money(best.lastPrice)}</div>${best.grade ? `<div class="grade">${esc(best.grade)}</div>` : ''}${best.days >= 2 && best.minPrice < best.lastPrice ? `<div class="grade">最低曾 $${money(best.minPrice)}</div>` : ''}</div>
     </a>`;
   }).join('');
   return `<h2>等降價</h2><p class="h2-sub">每個項目顯示目前最便宜的那款。要新增或設目標價，改試算表的「追蹤清單」分頁。</p>

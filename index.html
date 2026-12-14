@@ -88,7 +88,8 @@
   .price small { font-size: 15px; margin-right: 1px; }
   .was { font: 500 13px/1.2 var(--num); color: #6A717B; text-decoration: line-through; }
   .grade { font-size: 11px; color: #6A717B; margin-top: 2px; }
-  .sticker { position: absolute; top: -12px; left: -16px; min-width: 46px; height: 46px; padding: 0 6px;
+  .tag.has-sticker { padding-left: 40px; }
+  .sticker { position: absolute; top: -10px; left: -14px; min-width: 46px; height: 46px; padding: 0 6px;
     display: grid; place-items: center; border-radius: 50%; transform: rotate(-12deg);
     font: 700 15px/1 var(--num); text-align: center; white-space: nowrap;
     background: var(--yellow); color: var(--red); box-shadow: 0 1px 0 rgba(0,0,0,.18); }
@@ -202,7 +203,7 @@ function row(x) {
       <div class="name">${esc(x.name)}</div>
       <div class="sub"><span>${sub.join('')}</span>${spark(x.spark)}</div>
     </div>
-    <div class="tag">${sticker(x)}<div class="price"><small>$</small>${money(x.lastPrice)}</div>${tagLower}</div>
+    <div class="tag${sticker(x) ? ' has-sticker' : ''}">${sticker(x)}<div class="price"><small>$</small>${money(x.lastPrice)}</div>${tagLower}</div>
   </a>`;
 }
 
@@ -227,7 +228,7 @@ function watchSection() {
         <div class="name">${esc(best.name)}</div>
         <div class="sub">${gapHtml}<span>${others}</span>${spark(best.spark)}</div>
       </div>
-      <div class="tag">${sticker(best)}<div class="price"><small>$</small>${money(best.lastPrice)}</div>${best.grade ? `<div class="grade">${esc(best.grade)}</div>` : ''}${best.days >= 2 && best.minPrice < best.lastPrice ? `<div class="grade">最低曾 $${money(best.minPrice)}</div>` : ''}</div>
+      <div class="tag${sticker(best) ? ' has-sticker' : ''}">${sticker(best)}<div class="price"><small>$</small>${money(best.lastPrice)}</div>${best.grade ? `<div class="grade">${esc(best.grade)}</div>` : ''}${best.days >= 2 && best.minPrice < best.lastPrice ? `<div class="grade">最低曾 $${money(best.minPrice)}</div>` : ''}</div>
     </a>`;
   }).join('');
   return `<h2>等降價</h2><p class="h2-sub">每個項目顯示目前最便宜的那款。要新增或設目標價，改試算表的「追蹤清單」分頁。</p>

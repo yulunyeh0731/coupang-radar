@@ -187,7 +187,7 @@ function meta(x) {
   if (x.stale) return '<b class="warn-t">這次掃描沒看到</b>・可能已售完，價格是 ' + esc(x.lastSeen) + ' 的';
   if (recentHit(x)) return esc(x.hitReason);
   if (x.kind === 'outlet') {
-    const g = esc((x.grade || '福利品').replace(/福利品\s*–\s*/, '')) + (x.offTopic ? '・搜「' + esc(x.keyword) + '」時順帶出現' : '');
+    const g = esc((x.grade || '福利品').replace(/福利品\s*–\s*/, ''));
     if (x.newState === 'cheaper') return g + '・<b class="warn-t">全新反而比較便宜 ' + money(x.newPrice) + '</b>';
     if (x.newState === 'none') return g + '・目前沒有全新可比';
     return g + '・非全新';

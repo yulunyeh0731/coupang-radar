@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.2
+// @version      3.3
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -92,9 +92,10 @@
         while (n && n.tagName !== 'STRONG') n = n.nextElementSibling;
         condLow = num(n?.textContent);
       }
-      const im = li.querySelector('img');
-      let img = im?.getAttribute('src') || '';
-      if (!/^(https?:)?\/\//.test(img)) img = im?.getAttribute('data-src') || (im?.getAttribute('srcset') || '').split(/[\s,]+/)[0] || '';
+      // 商品照片：卡片裡可能先有現金回饋等小圖示，只取 thumbnails 的商品圖
+      const urls = [...li.querySelectorAll('img, source')].flatMap((el) => [...el.attributes]
+        .flatMap((a) => a.value.match(/(?:https?:)?\/\/[^\s"',]+/g) || []));
+      let img = urls.find((u) => /\/thumbnails?\//.test(u)) || urls.find((u) => !/\/badges?\/|icon/i.test(u)) || '';
       if (img.startsWith('//')) img = 'https:' + img;
       if (!/^https:\/\//.test(img)) img = '';
       return {

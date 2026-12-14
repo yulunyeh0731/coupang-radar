@@ -33,7 +33,7 @@ const RULES = {
 
 const H = {
   items: ['key', 'id', 'kind', 'cat', 'keyword', 'name', 'url', 'firstSeen', 'lastSeen', 'days',
-    'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice'],
+    'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice', 'img'],
   history: ['date', 'key', 'price', 'newPrice', 'ref'],
   runs: ['date', 'status', 'startedAt', 'finishedAt', 'device', 'sec', 'normal', 'outlet', 'hits', 'errors'],
 };
@@ -206,6 +206,7 @@ function submit_(scan, device) {
       r[C.newPrice] = newPrice;
       r[C.ref] = x.ref || '';
       r[C.grade] = x.grade || '';
+      r[C.img] = x.img || r[C.img] || '';
       if (reason && kind === 'outlet' && !outletWorth_(price, newPrice)) reason = '';
       if (reason) markHit(r, reason, price, always);
     };
@@ -216,9 +217,13 @@ function submit_(scan, device) {
 
     // 寫回 items
     const W = H.items.length;
+    if (String(itemsSh.getRange(1, W).getValue()) !== H.items[W - 1]) {
+      itemsSh.getRange(1, 1, 1, W).setValues([H.items]).setFontWeight('bold'); // 舊表補上新欄位（照片）
+    }
     if (itemsSh.getLastRow() > 1) itemsSh.getRange(2, 1, itemsSh.getLastRow() - 1, W).clearContent();
     if (rows.length) {
       rows.forEach((r) => {
+        while (r.length < W) r.push('');                                  // 舊資料列補齊新欄位
         r[C.id] = "'" + String(r[C.id]).replace(/^'/, '');            // 商品 ID 保持文字，避免變成科學記號
         if (/^[=+\-@]/.test(String(r[C.name]))) r[C.name] = "'" + String(r[C.name]).replace(/^'/, '');
       });
@@ -332,7 +337,7 @@ function getDashboardData() {
           days: Number(r[C.days]) || 0, lastPrice: Number(r[C.lastPrice]) || 0,
           minPrice: Number(r[C.minPrice]) || 0, maxPrice: Number(r[C.maxPrice]) || 0,
           newPrice: Number(r[C.newPrice]) || 0, ref: Number(r[C.ref]) || 0, grade: String(r[C.grade] || ''),
-          hitDate: fmtDate_(r[C.hitDate]), hitReason: String(r[C.hitReason] || ''),
+          hitDate: fmtDate_(r[C.hitDate]), hitReason: String(r[C.hitReason] || ''), img: String(r[C.img] || ''),
           keyword: String(r[C.keyword] || ''), target: r[C.kind] === 'watch' ? targetOf_(String(r[C.keyword])) : 0,
           spark: Object.keys(sp).sort().map((d) => sp[d]),
         };

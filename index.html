@@ -3,330 +3,333 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#F6F7F9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#16181B" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="撿便宜">
-<title>酷澎撿便宜雷達</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23FFD400'/%3E%3Ctext x='32' y='42' font-size='30' font-weight='700' text-anchor='middle' fill='%23E0352B' font-family='sans-serif'%3E撿%3C/text%3E%3C/svg%3E">
-<link rel="apple-touch-icon" href="icon.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<meta name="theme-color" content="#2E4739">
+<title>撿便宜雷達</title>
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icon-192.png">
 <style>
   :root {
-    --paper: #F6F7F9;
-    --shelf: #FFFFFF;
-    --ink: #23272D;
-    --muted: #6A717B;
-    --faint: #E3E6EA;
-    --tag: #FFFFFF;
-    --tag-edge: #D5D9DE;
-    --yellow: #FFD400;
-    --red: #E0352B;
-    --blue: #2350C8;
-    --blue-soft: #E9EEFB;
-    --num: "Barlow Condensed", "PingFang TC", "Noto Sans TC", sans-serif;
-    --text: -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    --bg:#F5F3F0; --paper:#FFFFFF; --ink:#2A2721; --ink-soft:#6E6A61; --line:#DAD6CF; --line-soft:#ECE9E3;
+    --hero:#2E4739; --hero-deep:#22362B; --scope:#8FD3A8; --blip:#F2C14E;
+    --sale:#C2362B; --sale-bg:#FBEAE7; --gold:#9A7B3C; --gold-bg:#EFE8D6;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --paper: #16181B; --shelf: #1E2125; --ink: #ECEEF0; --muted: #98A0AA; --faint: #2C3036;
-      --tag: #F4F5F6; --tag-edge: #3A3F46; --blue: #8FA9F2; --blue-soft: #1E2638;
-    }
+  * { box-sizing:border-box; min-width:0; }
+  html, body { margin:0; padding:0; }
+  body { background:var(--bg); color:var(--ink);
+    font-family:-apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Segoe UI", sans-serif;
+    -webkit-font-smoothing:antialiased; -webkit-tap-highlight-color:transparent; }
+  a { color:inherit; text-decoration:none; }
+  button, input, select { font-family:inherit; }
+  :focus-visible { outline:2px solid var(--blip); outline-offset:2px; }
+  .num { font-variant-numeric:tabular-nums; }
+  .wrap { max-width:520px; margin:0 auto; min-height:100vh; }
+
+  /* ---------- 主視覺：雷達 ---------- */
+  .hd { background:
+      linear-gradient(rgba(143,211,168,.09) 1px, transparent 1px) 0 0 / 22px 22px,
+      linear-gradient(90deg, rgba(143,211,168,.09) 1px, transparent 1px) 0 0 / 22px 22px,
+      var(--hero); color:#fff; padding:calc(env(safe-area-inset-top) + 14px) 18px 14px; border-radius:0 0 18px 18px; }
+  .hd-bar { display:flex; align-items:center; font-size:12px; }
+  .hd-brand { font-weight:600; letter-spacing:.14em; }
+  .hd-time { margin-left:auto; opacity:.6; }
+  .hd-time.stale { opacity:1; color:var(--blip); }
+  .hd-body { display:flex; align-items:center; gap:18px; margin-top:14px; }
+  /* 卡通圓形雷達 */
+  .scope { position:relative; flex:none; width:122px; height:122px; isolation:isolate; }
+  .scope::before { content:""; position:absolute; inset:0; border-radius:50%; z-index:1;
+    background:radial-gradient(circle at 34% 28%, #FFE58C 0, #FFC93C 42%, #F0A31A 100%);
+    border:3px solid #1E2A22; box-shadow:0 5px 0 rgba(0,0,0,.28); }
+  .scope::after { content:""; position:absolute; left:13px; top:21px; width:22px; height:6px; border-radius:50%;
+    background:rgba(255,255,255,.75); transform:rotate(-45deg); z-index:3; pointer-events:none; }
+  .knob { position:absolute; left:50%; top:50%; width:36px; height:22px; margin-top:-11px; padding:0; z-index:0; cursor:pointer;
+    border:3px solid #1E2A22; border-radius:7px; background:linear-gradient(#FF7A66, #E0392D);
+    transform-origin:0 50%; transform:rotate(-45deg) translateX(45px); transition:transform .08s; }
+  .knob::after { content:""; position:absolute; right:7px; top:3px; width:9px; height:4px; border-radius:2px; background:rgba(255,255,255,.75); }
+  .knob:active, .knob.pressed { transform:rotate(-45deg) translateX(40px); }
+  .scope.loading .sweep { animation-duration:.9s; }
+  .rivet { position:absolute; width:7px; height:7px; margin:-3.5px 0 0 -3.5px; border-radius:50%; background:#1E2A22; z-index:2; }
+  .radar { position:absolute; inset:15px; z-index:2; border-radius:50%; overflow:hidden; border:3px solid #1E2A22;
+    background:
+      radial-gradient(circle, transparent 0 31%, #1F7A4A 31% calc(31% + 2px), transparent calc(31% + 2px) 63%, #1F7A4A 63% calc(63% + 2px), transparent calc(63% + 2px)),
+      radial-gradient(circle at 50% 45%, #6BD597 0, #45B677 60%, #2E9E61 100%); }
+  .radar::after { content:""; position:absolute; left:16%; top:10%; width:40%; height:20%; border-radius:50%;
+    background:rgba(255,255,255,.35); transform:rotate(-30deg); pointer-events:none; }
+  .sweep { position:absolute; inset:0; border-radius:50%;
+    background:conic-gradient(from 0deg, transparent 0deg 300deg, rgba(230,255,238,.38) 300deg 358.5deg, #F2FFF6 358.5deg 360deg); }
+  .blip { position:absolute; width:11px; height:11px; margin:-5.5px 0 0 -5.5px; border-radius:50%;
+    background:radial-gradient(circle at 35% 30%, #FFFFFF 0 20%, #EF4B3F 24% 100%); border:2px solid #1E2A22; }
+  .blip.big { width:14px; height:14px; margin:-7px 0 0 -7px; box-shadow:0 0 0 3px rgba(255,255,255,.45); }
+  .core { position:absolute; left:50%; top:50%; width:7px; height:7px; margin:-3.5px 0 0 -3.5px; border-radius:50%; background:#1E2A22; }
+  @media (prefers-reduced-motion: no-preference) {
+    .sweep { animation:spin 3.6s linear infinite; }
+    .blip { animation:boing 3.6s ease-out infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    @keyframes boing { 0%, 12%, 100% { transform:scale(1); } 4% { transform:scale(1.4); } 8% { transform:scale(.92); } }
   }
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.55 var(--text); }
-  a { color: inherit; }
-  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
-  .page { max-width: 720px; margin: 0 auto;
-    padding: max(18px, env(safe-area-inset-top)) 16px calc(48px + env(safe-area-inset-bottom)); }
 
-  /* 頁首 */
-  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-  .brand { font-size: 14px; font-weight: 600; letter-spacing: .04em; }
-  .scan { font-size: 12px; color: var(--muted); text-align: right; }
-  .scan.stale { color: var(--red); }
+  .hd-n { font-size:48px; font-weight:800; line-height:1; letter-spacing:-.01em; }
+  .hd-n small { font-size:17px; font-weight:600; margin-left:6px; letter-spacing:0; }
+  .hd-sub { font-size:12.5px; opacity:.75; margin-top:6px; line-height:1.5; }
+  .hd-sub b { color:var(--blip); font-weight:600; opacity:1; }
 
-  /* 開頭的一句話答案 */
-  .answer { margin: 22px 0 6px; display: flex; align-items: center; gap: 14px; }
-  .answer .count { font: 700 64px/0.9 var(--num); letter-spacing: -.01em; }
-  .answer .count.zero { color: var(--muted); }
-  .answer h1 { margin: 0; font-size: 22px; line-height: 1.3; font-weight: 700; }
-  .answer p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
-  .note { margin: 14px 0 0; padding: 10px 12px; border-left: 3px solid var(--yellow); background: var(--shelf);
-    font-size: 13px; color: var(--muted); }
-  .note.warn { border-left-color: var(--red); color: var(--ink); }
+  /* ---------- 分頁 ---------- */
+  .tabs { position:sticky; top:0; z-index:5; background:var(--bg); padding:12px 16px 8px; }
+  .seg3 { display:grid; grid-template-columns:repeat(4, 1fr); gap:4px; padding:4px; background:#E7E3DC; border-radius:12px; }
+  .seg3 button { height:34px; border:none; border-radius:9px; background:none; color:var(--ink-soft); font-size:13.5px; font-weight:500; padding:0 2px; white-space:nowrap; }
+  .seg3 button[aria-selected="true"] { background:var(--paper); color:var(--ink); font-weight:600; box-shadow:0 1px 2px rgba(0,0,0,.08); }
+  .seg3 .n { font-size:11px; opacity:.6; margin-left:2px; }
 
-  h2 { margin: 34px 0 4px; font-size: 17px; font-weight: 700; }
-  .h2-sub { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+  main { padding:0 16px calc(24px + env(safe-area-inset-bottom)); }
+  .notice { font-size:12px; color:var(--gold); background:var(--gold-bg); border-radius:10px; padding:8px 12px; margin:2px 0 10px; line-height:1.5; }
+  .notice.warn { color:var(--sale); background:var(--sale-bg); }
+  .box { background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:0 13px; }
 
-  /* 貨架列 */
-  .shelf { background: var(--shelf); border-top: 1px solid var(--faint); border-bottom: 1px solid var(--faint); }
-  .row { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: center;
-    padding: 14px 4px 14px 14px; text-decoration: none; border-top: 1px dashed var(--faint); }
-  .row:first-child { border-top: 0; }
-  .row:hover .name { text-decoration: underline; text-underline-offset: 3px; }
-  .meta { font-size: 12px; color: var(--muted); }
-  .why { font-size: 12px; font-weight: 600; color: var(--red); }
-  .why.blue { color: var(--blue); }
-  .name { font-size: 14.5px; line-height: 1.45; margin: 1px 0 3px;
-    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  .sub { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .spark { display: block; }
-  .spark polyline { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linejoin: round; }
-  .spark circle { fill: var(--red); }
-
-  /* 價格標籤＋貼紙 */
-  .tag { position: relative; min-width: 104px; padding: 8px 12px 7px; margin-right: 10px;
-    background: var(--tag); color: #23272D; border: 1px solid var(--tag-edge); border-radius: 3px 10px 10px 3px;
-    text-align: right; }
-  .tag::before { content: ""; position: absolute; left: 6px; top: 50%; width: 6px; height: 6px; margin-top: -3px;
-    border-radius: 50%; background: var(--paper); box-shadow: inset 0 0 0 1px var(--tag-edge); }
-  .price { font: 700 26px/1 var(--num); letter-spacing: .01em; }
-  .price small { font-size: 15px; margin-right: 1px; }
-  .was { font: 500 13px/1.2 var(--num); color: #6A717B; text-decoration: line-through; }
-  .grade { font-size: 11px; color: #6A717B; margin-top: 2px; }
-  .tag.has-sticker { padding-left: 40px; }
-  .sticker { position: absolute; top: -10px; left: -14px; min-width: 46px; height: 46px; padding: 0 6px;
-    display: grid; place-items: center; border-radius: 50%; transform: rotate(-12deg);
-    font: 700 15px/1 var(--num); text-align: center; white-space: nowrap;
-    background: var(--yellow); color: var(--red); box-shadow: 0 1px 0 rgba(0,0,0,.18); }
-  .sticker.red { background: var(--red); color: #fff; }
-  .sticker.blue { background: var(--blue); color: #fff; }
-  .sticker span { display: block; font-size: 10px; font-weight: 600; margin-top: -2px; }
+  /* ---------- 商品列 ---------- */
+  .item { display:flex; gap:12px; align-items:center; padding:9px 0; border-bottom:1px solid var(--line-soft); }
+  .item:last-child { border-bottom:none; }
+  .item .l { flex:1; }
+  .nm { font-size:13.5px; line-height:1.4; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .mt { font-size:11px; color:var(--ink-soft); margin-top:3px; display:flex; gap:8px; align-items:center; }
+  .item .r { text-align:right; flex:none; display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+  .p { font-size:16px; font-weight:700; }
+  .deal .p { color:var(--sale); }
+  .was { font-size:11px; color:var(--ink-soft); text-decoration:line-through; }
+  /* 價格吊牌 */
+  .tag { display:inline-block; position:relative; font-size:11px; font-weight:700; color:#fff; background:var(--sale);
+    padding:2px 8px 2px 12px; white-space:nowrap; border-radius:0 4px 4px 0;
+    clip-path:polygon(7px 0, 100% 0, 100% 100%, 7px 100%, 0 50%); }
+  .tag::before { content:""; position:absolute; left:5px; top:50%; width:3px; height:3px; margin-top:-1.5px; border-radius:50%; background:#fff; }
+  .tag.gold { background:var(--gold); }
+  .tag.soft { background:#8C877E; }
+  .spark polyline { fill:none; stroke:var(--sale); stroke-width:1.3; }
+  .spark.flat polyline { stroke:#B5B0A6; }
 
   /* 等降價 */
-  .watch .row { grid-template-columns: 1fr auto; }
-  .gap { font: 600 15px/1 var(--num); color: var(--blue); }
-  .gap.hit { color: var(--red); }
-  .watch-empty { padding: 14px; font-size: 13px; color: var(--muted); }
+  .wq { font-size:11.5px; font-weight:700; color:var(--hero); }
+  .wq span { font-weight:400; color:var(--ink-soft); }
+  .gap { font-size:11px; color:var(--ink-soft); }
 
-  /* 瀏覽 */
-  .tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-  .chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px 2px; }
-  .chips::-webkit-scrollbar { display: none; }
-  .chip { flex: none; font: 500 14px/1 var(--text); padding: 8px 12px; border-radius: 999px;
-    background: var(--shelf); color: var(--ink); border: 1px solid var(--faint); cursor: pointer; }
-  .chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-  .chip .n { font-family: var(--num); font-weight: 600; margin-left: 4px; opacity: .6; }
-  .search { flex: 1 1 180px; min-width: 0; font: 15px var(--text); padding: 9px 12px; border-radius: 10px;
-    border: 1px solid var(--faint); background: var(--shelf); color: var(--ink); }
-  .sort { font: 14px var(--text); padding: 9px 10px; border-radius: 10px; border: 1px solid var(--faint);
-    background: var(--shelf); color: var(--ink); }
-  .more { display: block; width: 100%; margin-top: 10px; padding: 12px; font: 14px var(--text);
-    background: transparent; border: 1px dashed var(--faint); border-radius: 10px; color: var(--muted); cursor: pointer; }
-  .empty { padding: 22px 14px; font-size: 13px; color: var(--muted); text-align: center; }
-  .loading { padding: 80px 0; text-align: center; color: var(--muted); }
-  footer { margin-top: 36px; font-size: 12px; color: var(--muted); line-height: 1.7; }
-  footer a { color: var(--muted); }
-  @media (min-width: 600px) {
-    .answer .count { font-size: 80px; }
-    .answer h1 { font-size: 26px; }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .sticker { animation: slap .35s cubic-bezier(.3,1.6,.5,1) both; }
-    @keyframes slap { from { transform: rotate(-30deg) scale(1.6); opacity: 0; } to { transform: rotate(-12deg) scale(1); opacity: 1; } }
-  }
+  /* 全部 */
+  .tools { display:flex; gap:8px; margin-bottom:8px; }
+  .inp { flex:1; height:38px; font-size:15px; padding:0 12px; border:1px solid var(--line); border-radius:10px; background:var(--paper); color:var(--ink); }
+  .sel { height:38px; font-size:13px; padding:0 6px; border:1px solid var(--line); border-radius:10px; background:var(--paper); color:var(--ink); }
+  .cats { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; margin:0 -16px 8px; padding:0 16px; }
+  .cats::-webkit-scrollbar { display:none; }
+  .cats button { flex:none; height:30px; padding:0 11px; border-radius:99px; border:1px solid var(--line); background:var(--paper); color:var(--ink); font-size:12.5px; }
+  .cats button[aria-pressed="true"] { background:var(--hero); border-color:var(--hero); color:#fff; }
+  .cats .n { opacity:.55; margin-left:3px; }
+  .more { width:100%; height:40px; margin-top:8px; border:1px dashed var(--line); border-radius:12px; background:none; color:var(--ink-soft); font-size:13px; }
+  .empty { padding:22px 0; text-align:center; font-size:13px; color:var(--ink-soft); line-height:1.6; }
+  .foot { font-size:11px; color:var(--ink-soft); line-height:1.7; margin:16px 2px 0; }
+  .foot a { color:var(--gold); }
 </style>
 </head>
 <body>
-<div class="page">
-  <div class="top">
-    <div class="brand">酷澎撿便宜雷達</div>
-    <div class="scan" id="scan"></div>
-  </div>
-  <main id="app"><div class="loading">讀取價格中…</div></main>
-  <footer id="foot"></footer>
+<div class="wrap">
+  <header class="hd" id="hd">
+    <div class="hd-bar"><span class="hd-brand">撿便宜雷達</span><span class="hd-time"></span></div>
+    <div class="hd-body"><div class="scope loading"><span class="knob" aria-hidden="true"></span><i class="rivet" style="left:50%;top:4.5%"></i><i class="rivet" style="left:95.5%;top:50%"></i><i class="rivet" style="left:50%;top:95.5%"></i><i class="rivet" style="left:4.5%;top:50%"></i><div class="radar"><div class="sweep"></div><div class="core"></div></div></div><div class="hd-sub">掃描資料讀取中…</div></div>
+  </header>
+  <nav class="tabs" id="tabs"></nav>
+  <main id="main"></main>
 </div>
-
 <script>
 const API = 'https://script.google.com/macros/s/AKfycbyDxRoGvEdml0Kb1Lt4ILesgmBmw6IXL1EM52V33A8PVZ7bwwob0xmpT0aS9U0rM3Gk/exec?format=json';
 const SHEET = 'https://docs.google.com/spreadsheets/d/1-5JczEMcfU6hG9d4dbzqYhcECCIpEtHwWcoDp2Idg_g/edit';
 const CAT_ORDER = ['福利品', '咖啡器具', '杯子', '滑鼠', '日常消耗'];
 let D = null;
-const state = { cat: '全部', q: '', sort: 'deal', shown: 40 };
+const st = { tab: 'outlet', cat: '全部', okw: '全部', q: '', sort: 'deal', shown: 20, dealsShown: 10 };
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const money = (n) => Number(n || 0).toLocaleString('en-US');
+const money = (n) => '$' + Number(n || 0).toLocaleString('en-US');
 const daysAgo = (d) => d ? Math.round((Date.parse(D.today) - Date.parse(d)) / 86400000) : 9999;
 
 // ---------- 判斷 ----------
 const recentHit = (x) => !!x.hitDate && daysAgo(x.hitDate) <= 3;
 const histLow = (x) => x.kind !== 'outlet' && x.days >= D.minDays && x.lastPrice <= x.minPrice && x.lastPrice < x.maxPrice;
-const save = (x) => x.kind === 'outlet' && x.newPrice ? x.newPrice - x.lastPrice : 0;
-const savePct = (x) => x.kind === 'outlet' && x.newPrice ? save(x) / x.newPrice : 0;
-const outletWorth = (x) => x.kind === 'outlet' && (savePct(x) >= D.outletMinPct || save(x) >= D.outletMinSave);
+const save = (x) => x.kind === 'outlet' && x.newPrice ? x.newPrice - x.lastPrice : (histLow(x) || recentHit(x)) && x.maxPrice > x.lastPrice ? x.maxPrice - x.lastPrice : 0;
+const base = (x) => x.kind === 'outlet' ? x.newPrice : x.maxPrice;
+const pct = (x) => base(x) ? save(x) / base(x) : 0;
+const outletWorth = (x) => x.kind === 'outlet' && x.newPrice && (pct(x) >= D.outletMinPct || save(x) >= D.outletMinSave);
 const worth = (x) => recentHit(x) || histLow(x) || outletWorth(x);
-const score = (x) => (recentHit(x) ? 1e7 : 0) + (histLow(x) ? 1e6 : 0) + save(x) + (x.maxPrice ? (x.maxPrice - x.lastPrice) : 0);
+const score = (x) => (recentHit(x) ? 1e7 : 0) + save(x) + pct(x) * 1000;
+const items = () => D.items.filter((x) => x.kind !== 'watch');
+const deals = () => items().filter(worth).sort((a, b) => score(b) - score(a));
 
 // ---------- 元件 ----------
 function spark(v) {
   if (!v || v.length < 2) return '';
-  const w = 64, h = 18, lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
-  const p = v.map((y, i) => [(i * w / (v.length - 1)).toFixed(1), (h - 2 - (y - lo) / span * (h - 4)).toFixed(1)]);
-  const [lx, ly] = p[p.length - 1];
-  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${p.map((q) => q.join(',')).join(' ')}"/><circle cx="${lx}" cy="${ly}" r="2.2"/></svg>`;
+  const w = 44, h = 12, lo = Math.min(...v), hi = Math.max(...v), sp = hi - lo || 1;
+  const pts = v.map((y, i) => (i * w / (v.length - 1)).toFixed(1) + ',' + (h - 1 - (y - lo) / sp * (h - 2)).toFixed(1)).join(' ');
+  return `<svg class="spark${hi === lo ? ' flat' : ''}" width="${w}" height="${h}" aria-hidden="true"><polyline points="${pts}"/></svg>`;
 }
 
-function sticker(x) {
-  if (x.kind === 'outlet' && save(x) > 0 && (outletWorth(x) || recentHit(x)))
-    return `<div class="sticker"><div>省${money(save(x))}<span>${Math.round(savePct(x) * 100)}%</span></div></div>`;
-  if (recentHit(x) && /目標價/.test(x.hitReason)) return `<div class="sticker blue">到價</div>`;
-  if (recentHit(x)) {
-    const m = x.hitReason.match(/(\d+)%/);
-    return `<div class="sticker red">${m ? '-' + m[1] + '%' : '降價'}</div>`;
-  }
-  if (histLow(x)) return `<div class="sticker">史低</div>`;
+function tag(x) {
+  if (recentHit(x) && /目標價/.test(x.hitReason)) return `<span class="tag">到目標價</span>`;
+  if (worth(x) && save(x) > 0) return `<span class="tag">省${money(save(x))}｜−${Math.round(pct(x) * 100)}%</span>`;
+  if (histLow(x)) return `<span class="tag gold">歷史低價</span>`;
+  if (x.kind === 'outlet' && save(x) > 0) return `<span class="tag soft">省${money(save(x))}</span>`;
   return '';
 }
 
-function why(x) {
-  if (recentHit(x)) return `<div class="why ${/目標價/.test(x.hitReason) ? 'blue' : ''}">${esc(x.hitReason)}</div>`;
-  if (histLow(x)) return `<div class="why">追蹤 ${x.days} 天來最低價</div>`;
-  return `<div class="meta">${esc(x.cat)}</div>`;
+function meta(x) {
+  if (recentHit(x)) return esc(x.hitReason);
+  if (x.kind === 'outlet') return esc((x.grade || '福利品').replace(/福利品\s*–\s*/, '')) + '・非全新';
+  if (x.days >= 2 && x.maxPrice > x.minPrice) return `${x.days} 天內 ${money(x.minPrice)}–${money(x.maxPrice)}`;
+  return esc(x.cat);
 }
 
 function row(x) {
-  const sub = [];
-  if (x.kind === 'outlet') sub.push('非全新品，購買前看清楚等級');
-  else if (x.days >= 2 && x.maxPrice > x.minPrice) sub.push(`${x.days} 天內 $${money(x.minPrice)}–$${money(x.maxPrice)}`);
-  else sub.push(`追蹤第 ${x.days} 天`);
-  const tagLower = x.kind === 'outlet'
-    ? (x.newPrice ? `<div class="was">$${money(x.newPrice)}</div>` : '') + (x.grade ? `<div class="grade">${esc(x.grade.replace(/福利品\s*–\s*/, ''))}</div>` : '')
-    : (x.ref && x.ref > x.lastPrice ? `<div class="was" title="劃線價僅供參考">$${money(x.ref)}</div>` : '');
-  return `<a class="row" href="${esc(x.url)}" target="_blank" rel="noopener">
-    <div>
-      ${why(x)}
-      <div class="name">${esc(x.name)}</div>
-      <div class="sub"><span>${sub.join('')}</span>${spark(x.spark)}</div>
-    </div>
-    <div class="tag${sticker(x) ? ' has-sticker' : ''}">${sticker(x)}<div class="price"><small>$</small>${money(x.lastPrice)}</div>${tagLower}</div>
-  </a>`;
+  const was = x.kind === 'outlet' && x.newPrice ? money(x.newPrice) : (worth(x) && x.maxPrice > x.lastPrice ? money(x.maxPrice) : '');
+  return `<a class="item${worth(x) ? ' deal' : ''}" href="${esc(x.url)}" target="_blank" rel="noopener">
+    <div class="l"><div class="nm">${esc(x.name)}</div><div class="mt"><span>${meta(x)}</span>${spark(x.spark)}</div></div>
+    <div class="r"><span class="p num">${money(x.lastPrice)}</span>${was ? `<span class="was num">${was}</span>` : ''}${tag(x)}</div></a>`;
 }
 
-// ---------- 等降價（追蹤清單）----------
-function watchSection() {
-  if (!D.watch || !D.watch.length) return '';
-  const rows = D.watch.map((w) => {
-    const items = D.items.filter((x) => x.kind === 'watch' && x.keyword === w.q).sort((a, b) => a.lastPrice - b.lastPrice);
-    if (!items.length) {
-      return `<div class="watch-empty"><b style="color:var(--ink)">${esc(w.q)}</b>　這次沒有找到酷澎直售的商品${w.target ? `（目標 $${money(w.target)}）` : ''}</div>`;
-    }
-    const best = items[0];
-    let gapHtml = '';
-    if (w.target) {
-      const g = best.lastPrice - w.target;
-      gapHtml = g <= 0 ? `<span class="gap hit">已到目標價 $${money(w.target)}</span>` : `<span class="gap">離目標 $${money(w.target)} 還差 $${money(g)}</span>`;
-    }
-    const others = items.length > 1 ? `另有 ${items.length - 1} 款，最高 $${money(items[items.length - 1].lastPrice)}` : '';
-    return `<a class="row" href="${esc(best.url)}" target="_blank" rel="noopener">
-      <div>
-        <div class="why blue">${esc(w.q)}${w.note ? '　' + esc(w.note) : ''}</div>
-        <div class="name">${esc(best.name)}</div>
-        <div class="sub">${gapHtml}<span>${others}</span>${spark(best.spark)}</div>
-      </div>
-      <div class="tag${sticker(best) ? ' has-sticker' : ''}">${sticker(best)}<div class="price"><small>$</small>${money(best.lastPrice)}</div>${best.grade ? `<div class="grade">${esc(best.grade)}</div>` : ''}${best.days >= 2 && best.minPrice < best.lastPrice ? `<div class="grade">最低曾 $${money(best.minPrice)}</div>` : ''}</div>
-    </a>`;
-  }).join('');
-  return `<h2>等降價</h2><p class="h2-sub">每個項目顯示目前最便宜的那款。要新增或設目標價，改試算表的「追蹤清單」分頁。</p>
-    <div class="shelf watch">${rows}</div>`;
-}
-
-// ---------- 瀏覽全部 ----------
-function browseList() {
-  const q = state.q.trim().toLowerCase();
-  let list = D.items.filter((x) => x.kind !== 'watch')
-    .filter((x) => state.cat === '全部' || x.cat === state.cat)
-    .filter((x) => !q || x.name.toLowerCase().includes(q));
-  const sorters = {
-    deal: (a, b) => score(b) - score(a),
-    low: (a, b) => a.lastPrice - b.lastPrice,
-    high: (a, b) => b.lastPrice - a.lastPrice,
-  };
-  list.sort(sorters[state.sort]);
-  return list;
-}
-
-function renderBrowse() {
-  const list = browseList();
-  const shown = list.slice(0, state.shown);
-  $('#browse').innerHTML = shown.length
-    ? `<div class="shelf">${shown.map(row).join('')}</div>` +
-      (list.length > shown.length ? `<button class="more" id="more">再顯示 ${Math.min(40, list.length - shown.length)} 件（共 ${list.length} 件）</button>` : '')
-    : `<div class="empty">沒有符合的商品。換個分類，或清掉搜尋字。</div>`;
-  const more = $('#more');
-  if (more) more.onclick = () => { state.shown += 40; renderBrowse(); };
-  document.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.c === state.cat)));
-}
-
-function render() {
-  const items = D.items.filter((x) => x.kind !== 'watch');
-  const deals = items.filter(worth).sort((a, b) => score(b) - score(a));
-  const maxDays = items.reduce((m, x) => x.kind === 'normal' ? Math.max(m, x.days) : m, 0);
-  const r = D.lastRun;
-
-  // 頁首掃描狀態
-  const scanEl = $('#scan');
-  if (r) {
-    scanEl.textContent = `上次掃描 ${r.finishedAt}（${r.device}）`;
-    scanEl.classList.toggle('stale', r.date !== D.today);
-  } else scanEl.textContent = '還沒有掃描紀錄';
-
-  const notes = [];
-  if (r && r.status === 'blocked') notes.push(['warn', '上次掃描中途被酷澎擋下，資料可能不完整。明天會再試。']);
-  if (r && r.date !== D.today) notes.push(['warn', '今天還沒掃描。早上 7 點後用 Chrome 開任何網頁就會自動跑。']);
-  if (items.length && maxDays < D.minDays) notes.push(['', `一般商品的價格歷史累積到第 ${maxDays} 天，滿 ${D.minDays} 天才開始判斷降價。福利品和追蹤清單的目標價現在就有效。`]);
-
-  const cats = ['全部', ...CAT_ORDER.filter((c) => items.some((x) => x.cat === c)),
-    ...[...new Set(items.map((x) => x.cat))].filter((c) => !CAT_ORDER.includes(c))];
-  const count = (c) => c === '全部' ? items.length : items.filter((x) => x.cat === c).length;
-
-  $('#app').innerHTML = `
-    <section class="answer">
-      <div class="count ${deals.length ? '' : 'zero'}">${deals.length}</div>
-      <div>
-        <h1>${deals.length ? `件值得撿` : '今天沒有特別值得撿的'}</h1>
-        <p>${deals.length ? `福利品省 ${Math.round(D.outletMinPct * 100)}% 或 $${money(D.outletMinSave)} 以上、近期降價、或來到歷史低價` : '每天早上自動掃描，有變化會出現在這裡'}</p>
-      </div>
-    </section>
-    ${notes.map(([t, m]) => `<div class="note ${t}">${esc(m)}</div>`).join('')}
-    ${watchSection()}
-    <h2>值得撿</h2>
-    ${deals.length ? `<div class="shelf">${deals.map(row).join('')}</div>` : `<div class="shelf"><div class="empty">目前沒有。下面可以看所有追蹤中的商品。</div></div>`}
-    <h2>全部商品</h2>
-    <div class="tools">
-      <input class="search" id="q" type="search" placeholder="搜尋商品名稱" value="${esc(state.q)}" aria-label="搜尋商品名稱">
-      <select class="sort" id="sort" aria-label="排序">
-        <option value="deal">划算的在前</option><option value="low">價格低到高</option><option value="high">價格高到低</option>
-      </select>
-    </div>
-    <div class="chips" role="group" aria-label="分類">
-      ${cats.map((c) => `<button class="chip" data-c="${esc(c)}" aria-pressed="${c === state.cat}">${esc(c)}<span class="n">${count(c)}</span></button>`).join('')}
-    </div>
-    <div id="browse" style="margin-top:10px"></div>`;
-
-  $('#sort').value = state.sort;
-  $('#sort').onchange = (e) => { state.sort = e.target.value; state.shown = 40; renderBrowse(); };
-  $('#q').oninput = (e) => { state.q = e.target.value; state.shown = 40; renderBrowse(); };
-  document.querySelectorAll('.chip').forEach((c) => c.onclick = () => { state.cat = c.dataset.c; state.shown = 40; renderBrowse(); });
-  renderBrowse();
-
-  $('#foot').innerHTML = `價格是掃描當下的數字，福利品數量少、可能已售完，購買前以酷澎頁面為準。劃線價常灌水，只當參考。<br>
-    想改掃描的關鍵字、追蹤清單或通知門檻：<a href="${SHEET}" target="_blank" rel="noopener">打開設定試算表</a>`;
-}
-
-// ---------- 讀資料（先顯示上次快取，再更新）----------
-function load() {
-  try { const c = localStorage.getItem('radar-cache'); if (c) { D = JSON.parse(c); render(); } } catch (e) { /* 無快取 */ }
-  fetch(API).then((r) => r.json()).then((d) => {
-    D = d; render();
-    try { localStorage.setItem('radar-cache', JSON.stringify(d)); } catch (e) { /* 空間不足就算了 */ }
-  }).catch(() => {
-    if (!D) $('#app').innerHTML = `<div class="note warn" style="margin-top:28px">讀不到資料。確認網路正常後重新整理；如果一直這樣，可能是 Apps Script 部署被改過。</div>`;
+function watchGroups() {
+  return (D.watch || []).map((w) => {
+    const its = D.items.filter((x) => x.kind === 'watch' && x.keyword === w.q).sort((a, b) => a.lastPrice - b.lastPrice);
+    return { w, its, best: its[0] };
   });
+}
+
+// ---------- 雷達亮點：折扣越大越靠近中心，角度依商品固定 ----------
+function blips(list) {
+  return list.slice(0, 14).map((x, i) => {
+    let h = 2166136261; for (const c of x.key) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+    const ang = ((i * 137.5 + (h % 40)) % 360) * Math.PI / 180; // 黃金角錯開，亮點不會擠在一起
+    const r = 0.18 + 0.72 * Math.max(0, 1 - Math.min(pct(x), 0.5) / 0.5);
+    const big = recentHit(x) || pct(x) >= 0.25;
+    return `<i class="blip${big ? ' big' : ''}" style="left:${(50 + 46 * r * Math.cos(ang)).toFixed(1)}%;top:${(50 + 46 * r * Math.sin(ang)).toFixed(1)}%;animation-delay:${(-(((ang * 180 / Math.PI) + 90) % 360) / 360 * 3.6).toFixed(2)}s"></i>`;
+  }).join('');
+}
+
+function renderHeader(ds) {
+  const r = D.lastRun;
+  const top = ds.reduce((m, x) => save(x) > save(m || {}) ? x : m, null);
+  const watchHit = watchGroups().filter(({ w, best }) => best && w.target && best.lastPrice <= w.target).length;
+  let sub;
+  if (ds.length) sub = `最大一筆省 <b class="num">${money(save(top))}</b><br>福利品 ${ds.filter((x) => x.kind === 'outlet').length} 件${watchHit ? `・等降價到價 ${watchHit} 件` : ''}`;
+  else sub = '今天沒有特別值得撿的<br>有變化會出現在這裡';
+  $('#hd').innerHTML = `
+    <div class="hd-bar"><span class="hd-brand">撿便宜雷達</span><span class="hd-time${r && r.date !== D.today ? ' stale' : ''}">${r ? esc(r.finishedAt) + ' 掃描' : '尚未掃描'}</span></div>
+    <div class="hd-body">
+      <div class="scope"><button class="knob" id="knob" aria-label="重新讀取最新資料"></button><div aria-hidden="true"><i class="rivet" style="left:50%;top:4.5%"></i><i class="rivet" style="left:95.5%;top:50%"></i><i class="rivet" style="left:50%;top:95.5%"></i><i class="rivet" style="left:4.5%;top:50%"></i><div class="radar"><div class="sweep"></div>${blips(ds)}<div class="core"></div></div></div></div>
+      <div><div class="hd-n num">${ds.length}<small>件值得撿</small></div><div class="hd-sub">${sub}</div></div>
+    </div>`;
+  $('#knob').onclick = () => refresh();
+}
+
+const outletItems = () => items().filter((x) => x.kind === 'outlet');
+const drops = () => items().filter((x) => x.kind !== 'outlet' && worth(x)).sort((a, b) => score(b) - score(a));
+
+function renderTabs(ds) {
+  const t = [['outlet', '福利品', outletItems().length], ['drops', '降價', drops().length], ['watch', '等降價', (D.watch || []).length], ['all', '全部', items().length]];
+  $('#tabs').innerHTML = `<div class="seg3" role="tablist">${t.map(([k, n, c]) =>
+    `<button role="tab" data-t="${k}" aria-selected="${st.tab === k}">${n}<span class="n num">${c}</span></button>`).join('')}</div>`;
+  document.querySelectorAll('.seg3 button').forEach((b) => b.onclick = () => {
+    st.tab = b.dataset.t; st.dealsShown = 10; renderTabs(ds); renderMain(ds);
+    const y = $('#tabs').offsetTop; if (window.scrollY > y) window.scrollTo({ top: y });
+  });
+}
+
+function notices() {
+  const r = D.lastRun, n = [];
+  const maxDays = items().reduce((m, x) => x.kind === 'normal' ? Math.max(m, x.days) : m, 0);
+  if (r && r.status === 'blocked') n.push(['warn', '上次掃描中途被酷澎擋下，資料可能不完整，明天會再試。']);
+  if (r && r.date !== D.today) n.push(['warn', '今天還沒掃描。早上 7 點後用 Chrome 開任何網頁就會自動跑。']);
+  if (st.tab === 'drops' && items().length && maxDays < D.minDays) n.push(['', `價格歷史第 ${maxDays}/${D.minDays} 天。滿 ${D.minDays} 天後，降價或來到歷史低價的商品會出現在這裡。`]);
+  return n.map(([t, m]) => `<div class="notice ${t}">${esc(m)}</div>`).join('');
+}
+
+function renderMain(ds) {
+  let html = notices();
+  if (st.tab === 'outlet') {
+    const all = outletItems();
+    const kws = ['全部', ...[...new Set(all.map((x) => x.keyword).filter(Boolean))]];
+    const list = all.filter((x) => st.okw === '全部' || x.keyword === st.okw)
+      .sort((a, b) => (worth(b) - worth(a)) || (score(b) - score(a)));
+    const shown = list.slice(0, st.dealsShown);
+    const nW = list.filter(worth).length;
+    html += kws.length > 2 ? `<div class="cats">${kws.map((k) => `<button data-k="${esc(k)}" aria-pressed="${k === st.okw}">${esc(k)}<span class="n">${k === '全部' ? all.length : all.filter((x) => x.keyword === k).length}</span></button>`).join('')}</div>` : '';
+    html += list.length ? `<div class="box">${shown.map(row).join('')}</div>` +
+      (list.length > shown.length ? `<button class="more" id="more">再看 ${Math.min(10, list.length - shown.length)} 件（共 ${list.length} 件，紅牌 ${nW} 件）</button>` : '')
+      : `<div class="box"><div class="empty">這個分類目前沒有福利品。</div></div>`;
+    html += `<div class="foot">紅牌：比全新便宜 ${Math.round(D.outletMinPct * 100)}% 以上或省 ${money(D.outletMinSave)} 以上。福利品通常只有一兩件，賣完就消失。</div>`;
+  } else if (st.tab === 'drops') {
+    const ds2 = drops(), shown = ds2.slice(0, st.dealsShown);
+    html += ds2.length ? `<div class="box">${shown.map(row).join('')}</div>` +
+      (ds2.length > shown.length ? `<button class="more" id="more">再看 ${Math.min(10, ds2.length - shown.length)} 件（共 ${ds2.length} 件）</button>` : '')
+      : `<div class="box"><div class="empty">目前沒有降價的一般商品。<br>福利品在第一個分頁。</div></div>`;
+  } else if (st.tab === 'watch') {
+    const g = watchGroups();
+    html += g.length ? `<div class="box">${g.map(({ w, its, best }) => {
+      if (!best) return `<div class="item"><div class="l"><div class="wq">${esc(w.q)}</div><div class="mt">這次沒找到商品</div></div></div>`;
+      const hit = w.target && best.lastPrice <= w.target;
+      const gap = w.target ? (hit ? `<span class="tag">到目標 ${money(w.target)}</span>` : `<span class="gap">差 ${money(best.lastPrice - w.target)} 到目標</span>`) : `<span class="gap">未設目標價</span>`;
+      return `<a class="item${hit ? ' deal' : ''}" href="${esc(best.url)}" target="_blank" rel="noopener">
+        <div class="l"><div class="wq">${esc(w.q)}${its.length > 1 ? `<span>　${its.length} 款中最便宜</span>` : ''}</div>
+          <div class="nm">${esc(best.name)}</div><div class="mt">${best.grade ? `<span>${esc(best.grade)}</span>` : ''}${spark(best.spark)}</div></div>
+        <div class="r"><span class="p num">${money(best.lastPrice)}</span>${gap}</div></a>`;
+    }).join('')}</div>` : `<div class="box"><div class="empty">還沒有追蹤的商品。</div></div>`;
+    html += `<div class="foot">想追新商品或設目標價：到試算表的「追蹤清單」分頁加一列。<a href="${SHEET}" target="_blank" rel="noopener">打開試算表</a></div>`;
+  } else {
+    const all = items();
+    const cats = ['全部', ...CAT_ORDER.filter((c) => all.some((x) => x.cat === c)), ...[...new Set(all.map((x) => x.cat))].filter((c) => !CAT_ORDER.includes(c))];
+    const cnt = (c) => c === '全部' ? all.length : all.filter((x) => x.cat === c).length;
+    html += `<div class="tools"><input class="inp" id="q" type="search" placeholder="搜尋商品名稱" value="${esc(st.q)}">
+      <select class="sel" id="sort" aria-label="排序"><option value="deal">划算優先</option><option value="low">便宜優先</option><option value="high">貴的優先</option></select></div>
+      <div class="cats">${cats.map((c) => `<button data-c="${esc(c)}" aria-pressed="${c === st.cat}">${esc(c)}<span class="n">${cnt(c)}</span></button>`).join('')}</div>
+      <div id="list"></div>
+      <div class="foot">價格是掃描當下的數字，福利品數量少、可能已售完，下單前以酷澎頁面為準；劃線價常灌水所以不採用。<a href="${SHEET}" target="_blank" rel="noopener">調整關鍵字與門檻</a></div>`;
+  }
+  $('#main').innerHTML = html;
+  const more = $('#more'); if (more) more.onclick = () => { st.dealsShown += 10; renderMain(ds); };
+  document.querySelectorAll('.cats button[data-k]').forEach((b) => b.onclick = () => { st.okw = b.dataset.k; st.dealsShown = 10; renderMain(ds); });
+  if (st.tab === 'all') {
+    $('#sort').value = st.sort;
+    $('#sort').onchange = (e) => { st.sort = e.target.value; st.shown = 20; renderList(); };
+    $('#q').oninput = (e) => { st.q = e.target.value; st.shown = 20; renderList(); };
+    document.querySelectorAll('.cats button').forEach((b) => b.onclick = () => {
+      st.cat = b.dataset.c; st.shown = 20;
+      document.querySelectorAll('.cats button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      renderList();
+    });
+    renderList();
+  }
+}
+
+function renderList() {
+  const q = st.q.trim().toLowerCase();
+  const sorters = { deal: (a, b) => score(b) - score(a), low: (a, b) => a.lastPrice - b.lastPrice, high: (a, b) => b.lastPrice - a.lastPrice };
+  const list = items().filter((x) => (st.cat === '全部' || x.cat === st.cat) && (!q || x.name.toLowerCase().includes(q))).sort(sorters[st.sort]);
+  const shown = list.slice(0, st.shown);
+  $('#list').innerHTML = shown.length
+    ? `<div class="box">${shown.map(row).join('')}</div>` + (list.length > shown.length ? `<button class="more" id="more2">再看 ${Math.min(20, list.length - shown.length)} 件（共 ${list.length} 件）</button>` : '')
+    : `<div class="box"><div class="empty">沒有符合的商品</div></div>`;
+  const m = $('#more2'); if (m) m.onclick = () => { st.shown += 20; renderList(); };
+}
+
+function render() { const ds = deals(); renderHeader(ds); renderTabs(ds); renderMain(ds); }
+
+function load() {
+  if (window.__MOCK) { D = window.__MOCK; render(); return; }
+  try { const c = localStorage.getItem('radar-cache'); if (c) { D = JSON.parse(c); render(); } } catch (e) { /* 沒有快取 */ }
+  refresh();
+}
+
+function refresh() {
+  const sc = document.querySelector('.scope'); if (sc) sc.classList.add('loading');
+  return fetch(API + '&t=' + Date.now()).then((r) => r.json()).then((d) => {
+    D = d; render();
+    try { localStorage.setItem('radar-cache', JSON.stringify(d)); } catch (e) { /* 空間不足 */ }
+  }).catch(() => {
+    if (!D) $('#main').innerHTML = '<div class="notice warn">讀不到資料。確認網路後重新整理；一直這樣的話，可能是 Apps Script 部署被改過。</div>';
+  }).finally(() => { const s2 = document.querySelector('.scope'); if (s2) s2.classList.remove('loading'); });
 }
 load();
 </script>

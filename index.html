@@ -91,6 +91,8 @@
   .item { display:flex; gap:12px; align-items:center; padding:9px 0; border-bottom:1px solid var(--line-soft); }
   .item:last-child { border-bottom:none; }
   .item .l { flex:1; }
+  .item.dim { opacity:.55; }
+  .warn-t { color:#B5542E; font-weight:600; }
   .th { flex:none; width:46px; height:46px; border-radius:9px; background:#EFECE6; border:1px solid var(--line-soft); overflow:hidden; display:flex; align-items:center; justify-content:center; }
   .th img { width:100%; height:100%; object-fit:cover; display:block; }
   .th svg { width:22px; height:22px; stroke:#B5B0A6; fill:none; stroke-width:1.5; stroke-linejoin:round; }
@@ -153,12 +155,14 @@ const daysAgo = (d) => d ? Math.round((Date.parse(D.today) - Date.parse(d)) / 86
 
 // ---------- 判斷 ----------
 const recentHit = (x) => !!x.hitDate && daysAgo(x.hitDate) <= 3;
-const histLow = (x) => x.kind !== 'outlet' && x.days >= D.minDays && x.lastPrice <= x.minPrice && x.lastPrice < x.maxPrice;
-const save = (x) => x.kind === 'outlet' && x.newPrice ? x.newPrice - x.lastPrice : (histLow(x) || recentHit(x)) && x.maxPrice > x.lastPrice ? x.maxPrice - x.lastPrice : 0;
-const base = (x) => x.kind === 'outlet' ? x.newPrice : x.maxPrice;
+const typ = (x) => x.typPrice || x.maxPrice;
+const histLow = (x) => x.kind !== 'outlet' && x.days >= D.minDays && x.lastPrice <= x.minPrice && x.lastPrice < typ(x);
+const okNew = (x) => x.kind === 'outlet' && x.newPrice && x.newState !== 'none' && x.newState !== 'cheaper';
+const save = (x) => x.kind === 'outlet' ? (okNew(x) ? Math.max(0, x.newPrice - x.lastPrice) : 0) : (histLow(x) || recentHit(x)) && typ(x) > x.lastPrice ? typ(x) - x.lastPrice : 0;
+const base = (x) => x.kind === 'outlet' ? x.newPrice : typ(x);
 const pct = (x) => base(x) ? save(x) / base(x) : 0;
-const outletWorth = (x) => x.kind === 'outlet' && x.newPrice && (pct(x) >= D.outletMinPct || save(x) >= D.outletMinSave);
-const worth = (x) => recentHit(x) || histLow(x) || outletWorth(x);
+const outletWorth = (x) => okNew(x) && (pct(x) >= D.outletMinPct || save(x) >= D.outletMinSave);
+const worth = (x) => !x.stale && (recentHit(x) || histLow(x) || outletWorth(x));
 const score = (x) => (recentHit(x) ? 1e7 : 0) + save(x) + pct(x) * 1000;
 const items = () => D.items.filter((x) => x.kind !== 'watch');
 const deals = () => items().filter(worth).sort((a, b) => score(b) - score(a));
@@ -180,8 +184,15 @@ function tag(x) {
 }
 
 function meta(x) {
+  if (x.stale) return '<b class="warn-t">這次掃描沒看到</b>・可能已售完，價格是 ' + esc(x.lastSeen) + ' 的';
   if (recentHit(x)) return esc(x.hitReason);
-  if (x.kind === 'outlet') return esc((x.grade || '福利品').replace(/福利品\s*–\s*/, '')) + '・非全新';
+  if (x.kind === 'outlet') {
+    const g = esc((x.grade || '福利品').replace(/福利品\s*–\s*/, '')) + (x.offTopic ? '・搜「' + esc(x.keyword) + '」時順帶出現' : '');
+    if (x.newState === 'cheaper') return g + '・<b class="warn-t">全新反而比較便宜 ' + money(x.newPrice) + '</b>';
+    if (x.newState === 'none') return g + '・目前沒有全新可比';
+    return g + '・非全新';
+  }
+  if (x.typPrice && x.days >= 2) return `平常約 ${money(x.typPrice)}・${x.days} 天內 ${money(x.minPrice)}–${money(x.maxPrice)}`;
   if (x.days >= 2 && x.maxPrice > x.minPrice) return `${x.days} 天內 ${money(x.minPrice)}–${money(x.maxPrice)}`;
   return esc(x.cat);
 }
@@ -190,8 +201,8 @@ const ph = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-4 9 4-9 
 const thumb = (x) => `<div class="th">${x && x.img && !/\/badges?\//.test(x.img) ? `<img src="${esc(x.img)}" alt="" loading="lazy" onerror="this.parentNode.innerHTML=ph">` : ph}</div>`;
 
 function row(x) {
-  const was = x.kind === 'outlet' && x.newPrice ? money(x.newPrice) : (worth(x) && x.maxPrice > x.lastPrice ? money(x.maxPrice) : '');
-  return `<a class="item${worth(x) ? ' deal' : ''}" href="${esc(x.url)}" target="_blank" rel="noopener">
+  const was = okNew(x) ? money(x.newPrice) : (worth(x) && typ(x) > x.lastPrice ? money(typ(x)) : '');
+  return `<a class="item${worth(x) ? ' deal' : ''}${x.newState === 'cheaper' || x.stale ? ' dim' : ''}" href="${esc(x.url)}" target="_blank" rel="noopener">
     ${thumb(x)}<div class="l"><div class="nm">${esc(x.name)}</div><div class="mt"><span>${meta(x)}</span>${spark(x.spark)}</div></div>
     <div class="r"><span class="p num">${money(x.lastPrice)}</span>${was ? `<span class="was num">${was}</span>` : ''}${tag(x)}</div></a>`;
 }
@@ -245,6 +256,7 @@ function renderTabs(ds) {
 function notices() {
   const r = D.lastRun, n = [];
   const maxDays = items().reduce((m, x) => x.kind === 'normal' ? Math.max(m, x.days) : m, 0);
+  if (st.tab === 'outlet' && r) n.push(['', `價格是 ${r.finishedAt} 掃描當下的，酷澎一天內會變價，點進去以商品頁為準。`]);
   if (r && r.status === 'blocked') n.push(['warn', '上次掃描中途被酷澎擋下，資料可能不完整，明天會再試。']);
   if (r && r.date !== D.today) n.push(['warn', '今天還沒掃描。早上 7 點後用 Chrome 開任何網頁就會自動跑。']);
   if (st.tab === 'drops' && items().length && maxDays < D.minDays) n.push(['', `價格歷史第 ${maxDays}/${D.minDays} 天。滿 ${D.minDays} 天後，降價或來到歷史低價的商品會出現在這裡。`]);
@@ -257,7 +269,7 @@ function renderMain(ds) {
     const all = outletItems();
     const kws = ['全部', ...[...new Set(all.map((x) => x.keyword).filter(Boolean))]];
     const list = all.filter((x) => st.okw === '全部' || x.keyword === st.okw)
-      .sort((a, b) => (worth(b) - worth(a)) || (score(b) - score(a)));
+      .sort((a, b) => ((!!a.stale) - (!!b.stale)) || ((a.newState === 'cheaper') - (b.newState === 'cheaper')) || (worth(b) - worth(a)) || (score(b) - score(a)));
     const shown = list.slice(0, st.dealsShown);
     const nW = list.filter(worth).length;
     html += kws.length > 2 ? `<div class="cats">${kws.map((k) => `<button data-k="${esc(k)}" aria-pressed="${k === st.okw}">${esc(k)}<span class="n">${k === '全部' ? all.length : all.filter((x) => x.keyword === k).length}</span></button>`).join('')}</div>` : '';
@@ -310,7 +322,7 @@ function renderMain(ds) {
 
 function renderList() {
   const q = st.q.trim().toLowerCase();
-  const sorters = { deal: (a, b) => score(b) - score(a), low: (a, b) => a.lastPrice - b.lastPrice, high: (a, b) => b.lastPrice - a.lastPrice };
+  const sorters = { deal: (a, b) => ((!!a.stale) - (!!b.stale)) || (score(b) - score(a)), low: (a, b) => a.lastPrice - b.lastPrice, high: (a, b) => b.lastPrice - a.lastPrice };
   const list = items().filter((x) => (st.cat === '全部' || x.cat === st.cat) && (!q || x.name.toLowerCase().includes(q))).sort(sorters[st.sort]);
   const shown = list.slice(0, st.shown);
   $('#list').innerHTML = shown.length
@@ -334,6 +346,7 @@ function refresh() {
     try { localStorage.setItem('radar-cache', JSON.stringify(d)); } catch (e) { /* 空間不足 */ }
   }).catch(() => {
     if (!D) $('#main').innerHTML = '<div class="notice warn">讀不到資料。確認網路後重新整理；一直這樣的話，可能是 Apps Script 部署被改過。</div>';
+    else { const n = document.createElement('div'); n.className = 'notice warn'; n.textContent = '這次沒讀到最新資料，畫面是上次存下的。'; const m = $('#main'); if (m && m.prepend) m.prepend(n); }
   }).finally(() => { const s2 = document.querySelector('.scope'); if (s2) s2.classList.remove('loading'); });
 }
 load();

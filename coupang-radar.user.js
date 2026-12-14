@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.3
+// @version      3.4
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -43,6 +43,7 @@
   const EXCLUDE = /筆電|筆記型電腦|Laptop|iPad|平板|嬰|幼兒|兒童|寶寶/i;
 
   const DELAY_MS = 1200;               // 每頁間隔
+  const OFFER_DELAY_MS = 500;          // 福利品報價清單每筆間隔
   const START_HOUR = 7;                // 台北時間幾點以後才自動掃
   const CHECK_EVERY_MS = 30 * 60000;   // 分頁一直開著時，每 30 分鐘檢查一次
   const WARMUP_MS = 5000;              // 酷澎分頁載入後先等幾秒再開始
@@ -83,7 +84,10 @@
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return [...doc.querySelectorAll('ul#product-list > li')].map((li) => {
       const a = li.querySelector('a[href*="/products/"]');
-      const path = a?.getAttribute('href')?.split('?')[0] || '';
+      const href = a?.getAttribute('href') || '';
+      const path = href.split('?')[0];
+      let qs = null;
+      try { qs = new URL(href, COUPANG).searchParams; } catch (e) { /* 沒有網址參數 */ }
       const name = li.querySelector('[class*="productName"]')?.textContent.trim().replace(/\s+/g, ' ');
       const lowLabel = leaf(li, /^最低$/);
       let condLow = null;
@@ -108,6 +112,8 @@
         grade: lowLabel ? (leaf(li, /福利品/)?.textContent.trim() || null) : null,
         condLow,
         img,
+        itemId: qs?.get('itemId') || '',
+        vid: qs?.get('vendorItemId') || '',
       };
     }).filter((x) => x.id && x.name && x.price > 10 && !exclude.test(x.name)).slice(0, limit);
   }
@@ -129,13 +135,60 @@
     return parse(text, limit || (outlet ? 60 : 15), exclude);
   }
 
+  // ---------- 福利品：讀商品的報價清單，分清楚全新和福利品各多少錢 ----------
+  // 搜尋卡片上的主價格是酷澎預設那筆（有全新時通常是全新），「最低」是所有報價的最低（可能是全新），
+  // 只看卡片會把全新當福利品、或把福利品當全新，所以每件福利品再讀一次報價清單。
+  const offerPrice = (v) => {
+    const s = v && v.vendorItemSaleInfo;
+    return s ? (Number(s.couponPrice) || Number(s.salePrice) || 0) : 0;
+  };
+  async function offers(x, scan) {
+    if (!x.itemId || !x.vid) return null;
+    const url = '/next-api/offer-list?productId=' + x.id + '&itemId=' + x.itemId + '&selectedVendorItemId=' + x.vid;
+    let r;
+    try { r = await fetch(url, { credentials: 'include' }); } catch (e) { return null; }
+    if (r.status === 403 || r.status === 429) { scan.blocked = true; scan.errors.push({ q: x.name.slice(0, 20), offers: true, status: r.status }); return null; }
+    if (r.status !== 200) return null;
+    const j = await r.json().catch(() => null);
+    const list = (j && j.data && j.data.vendorItems) || [];
+    if (!list.length) return null;
+    const isNew = (v) => String(v.usedStatus || '').toUpperCase() === 'NEW';
+    const priced = list.filter((v) => offerPrice(v) > 10);
+    const news = priced.filter(isNew).sort((a, b) => offerPrice(a) - offerPrice(b));
+    const used = priced.filter((v) => !isNew(v)).sort((a, b) => offerPrice(a) - offerPrice(b));
+    if (!used.length) return null;
+    return { newPrice: news.length ? offerPrice(news[0]) : 0, outletPrice: offerPrice(used[0]), outletVid: String(used[0].vendorItemId || '') };
+  }
+
+  async function checkOutlets(scan) {
+    const done = {};
+    for (const list of Object.values(scan.outlet)) {
+      for (const x of list) {
+        if (scan.blocked) break;
+        if (!done[x.id]) { done[x.id] = { o: await offers(x, scan) }; await sleep(OFFER_DELAY_MS); }
+        const o = done[x.id].o;
+        if (o) {
+          x.outletPrice = o.outletPrice;
+          x.newPrice = o.newPrice;
+          x.newState = !o.newPrice ? 'none' : o.newPrice <= o.outletPrice ? 'cheaper' : 'ok';
+          if (o.outletVid) x.url = x.url + '?itemId=' + x.itemId + '&vendorItemId=' + o.outletVid;
+        } else if (x.price && x.condLow && x.price > x.condLow) {
+          // 讀不到報價清單時，用卡片：主價格比「最低」高，代表主價格是全新、「最低」是福利品
+          x.outletPrice = x.condLow; x.newPrice = x.price; x.newState = 'ok';
+        } else {
+          x.outletPrice = x.condLow; x.newPrice = 0; x.newState = 'unknown';
+        }
+      }
+    }
+  }
+
   async function scanAll(kw) {
     const normal = kw && kw.normal && kw.normal.length ? kw.normal : NORMAL;
     const outletList = kw && kw.outlet ? kw.outlet : OUTLET;
     let exclude = EXCLUDE;
     try { if (kw && kw.exclude) exclude = new RegExp(kw.exclude, 'i'); } catch (e) { /* 用預設 */ }
     const t0 = Date.now();
-    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 3 };
+    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 4 };
     for (const q of normal) {
       if (scan.blocked) break;   // 被擋就停，不重試、不繞過
       scan.normal[q] = (await searchPage(q, false, scan, exclude)).filter((x) => x.direct);
@@ -146,6 +199,7 @@
       scan.outlet[q] = (await searchPage(q, true, scan, exclude)).filter((x) => x.condLow);
       await sleep(DELAY_MS);
     }
+    await checkOutlets(scan);
     // 追蹤清單：搜尋後只留商品名稱包含指定字詞（不分大小寫）的商品；含第三方賣家，並標記出來
     for (const w of (kw && kw.watch) || []) {
       if (scan.blocked) break;
@@ -175,7 +229,7 @@
       const c = await gas({ action: 'claim', force: !!force });
       if (!c.ok) { finish('酷澎雷達：連不到 Apps Script（' + (c.error || '未知錯誤') + '）', 'warn'); return; }
       if (!c.run) { if (c.reason === 'done') GM_setValue('doneDate', today()); GM_setValue('lastResult', { msg: '', at: Date.now() }); return; }
-      toast('酷澎雷達：掃描中，約 1 分鐘，請先不要關閉這個分頁…');
+      toast('酷澎雷達：掃描中，約 2 分鐘，請先不要關閉這個分頁…');
       await sleep(WARMUP_MS);
       const scan = await scanAll(c.keywords);
       if (scan.empty && !scan.blocked) {
@@ -194,6 +248,8 @@
       else if (r.firstRun) finish(`酷澎雷達：首次掃描完成，記錄 ${r.normal} 件商品、${r.outlet} 筆福利品，開始累積價格歷史`);
       else if (r.hits > 0) finish(`酷澎雷達：發現 ${r.hits} 件好康，點這裡看儀表板`, 'hit');
       else finish(force ? `酷澎雷達：掃描完成（${r.normal} 件＋福利品 ${r.outlet} 筆＋追蹤 ${r.watch || 0} 件），今天沒有新好康` : '');
+    } catch (e) {
+      finish('酷澎雷達：掃描時出錯（' + (e && e.message || e) + '），稍後會再試', 'warn');
     } finally {
       GM_setValue('runningSince', 0);
     }
@@ -205,7 +261,7 @@
     if (!force && Date.now() - GM_getValue('tabOpenedAt', 0) < TAB_TIMEOUT_MS) return; // 已有分頁在跑
     const openedAt = Date.now();
     GM_setValue('tabOpenedAt', openedAt);
-    if (force) toast('酷澎雷達：在背景開啟酷澎分頁掃描，約 1 分鐘…');
+    if (force) toast('酷澎雷達：在背景開啟酷澎分頁掃描，約 2 分鐘…');
     const tab = GM_openInTab(COUPANG + '/' + (force ? HASH_FORCE : HASH_AUTO), { active: false, insert: true, setParent: true });
     const timer = setInterval(() => {
       const res = GM_getValue('lastResult', null);

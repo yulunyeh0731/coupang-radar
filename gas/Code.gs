@@ -33,7 +33,8 @@ const RULES = {
 
 const H = {
   items: ['key', 'id', 'kind', 'cat', 'keyword', 'name', 'url', 'firstSeen', 'lastSeen', 'days',
-    'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice', 'img'],
+    'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice', 'img',
+    'newState', 'seenAt'],
   history: ['date', 'key', 'price', 'newPrice', 'ref'],
   runs: ['date', 'status', 'startedAt', 'finishedAt', 'device', 'sec', 'normal', 'outlet', 'hits', 'errors'],
 };
@@ -60,7 +61,13 @@ function setup() {
 // ---------------- 網頁進入點 ----------------
 
 function doGet(e) {
-  if (e && e.parameter && e.parameter.format === 'json') return json_(getDashboardData());
+  if (e && e.parameter && e.parameter.format === 'json') {
+    let s = e.parameter.fresh ? '' : readDash_();
+    if (!s) s = saveDash_();
+    // 快取是掃描當下做的，today 換成今天
+    return ContentService.createTextOutput(s.replace(/^\{"today":"[^"]*"/, '{"today":"' + today_() + '"'))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
   return HtmlService.createHtmlOutputFromFile('Dashboard')
     .setTitle('酷澎撿便宜雷達')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
@@ -129,6 +136,7 @@ function submit_(scan, device) {
     const missedScans = (lastSeen) => Object.keys(scanDates).filter((d) => d > lastSeen).length;
     const hist = [];
     const hits = [];
+    const scanAt = new Date().toISOString();
     const seen = {};
     let nNormal = 0, nOutlet = 0, nWatch = 0;
 
@@ -151,11 +159,15 @@ function submit_(scan, device) {
       const key = kind + ':' + x.id;
       if (seen[key]) return;
       seen[key] = true;
-      const price = Number(kind === 'outlet' ? x.condLow : x.price);
+      // 福利品：v4 腳本會讀報價清單，送 outletPrice／newPrice／newState；舊版腳本只有卡片上的數字
+      const v4 = kind === 'outlet' && x.newState;
+      const price = Number(kind === 'outlet' ? (v4 ? x.outletPrice : x.condLow) : x.price);
       if (!(price > 10)) return;
       if (kind === 'outlet') nOutlet++; else if (kind === 'normal') nNormal++; else nWatch++;
-      const newPrice = kind === 'outlet' ? Number(x.price) || '' : '';
-      hist.push([date, key, price, newPrice, x.ref || '']);
+      const newPrice = kind === 'outlet' ? (v4 ? Number(x.newPrice) || '' : Number(x.price) || '') : '';
+      const newState = kind === 'outlet' ? (v4 ? String(x.newState) : '') : '';
+      const ref = kind === 'outlet' ? '' : (x.ref || '');   // 福利品卡片上的劃線價是預設那筆的原價，不記
+      hist.push([date, key, price, newPrice, ref]);
 
       let r;
       let reason = '';
@@ -204,10 +216,12 @@ function submit_(scan, device) {
       r[C.lastSeen] = date;
       r[C.lastPrice] = price;
       r[C.newPrice] = newPrice;
-      r[C.ref] = x.ref || '';
+      r[C.ref] = ref;
       r[C.grade] = x.grade || '';
       r[C.img] = x.img || r[C.img] || '';
-      if (reason && kind === 'outlet' && !outletWorth_(price, newPrice)) reason = '';
+      r[C.newState] = newState;
+      r[C.seenAt] = scanAt;
+      if (reason && kind === 'outlet' && !outletWorth_(price, newPrice, newState)) reason = '';
       if (reason) markHit(r, reason, price, always);
     };
 
@@ -233,7 +247,7 @@ function submit_(scan, device) {
 
     // 寫入 history
     const histSh = getSheet_('history');
-    if (hist.length) appendRows_(histSh, hist);
+    if (hist.length) writeTodayHistory_(histSh, date, hist);
     const extra = histSh.getLastRow() - 1 - RULES.HISTORY_MAX_ROWS;
     if (extra > 0) histSh.deleteRows(2, extra);
 
@@ -260,6 +274,7 @@ function submit_(scan, device) {
         '今天的掃描在中途被酷澎擋下（' + JSON.stringify(scan.errors || []) + '），已停止、不會重試。\n' +
         '偶爾發生是正常的；如果連續好幾天都這樣，再回來調整。\n\n儀表板：' + DASHBOARD_URL);
     }
+    try { saveDash_(); } catch (err) { clearDash_(); }
     return { ok: true, firstRun, hits: hits.length, normal: nNormal, outlet: nOutlet, watch: nWatch };
   } finally {
     lock.releaseLock();
@@ -301,7 +316,9 @@ function sendHits_(hits, date) {
 // ---------------- 儀表板資料 ----------------
 
 function getDashboardData() {
-  loadConfig_();
+  const cfg = loadConfig_();
+  // 福利品搜尋常順帶出現不相關的商品：名稱不含任何福利品關鍵字的主詞時標出來（不藏）
+  const cores = cfg.outlet.map((k) => k.trim().split(/\s+/).pop().toLowerCase()).filter((k) => k.length >= 2);
   const date = today_();
   const items = getSheet_('items').getDataRange().getValues().slice(1).filter((r) => r[0]);
   const latestSeen = items.reduce((m, r) => { const d = fmtDate_(r[C.lastSeen]); return d > m ? d : m; }, '');
@@ -312,6 +329,9 @@ function getDashboardData() {
     if (d < cutoff) return;
     (spark[h[1]] = spark[h[1]] || {})[d] = Number(h[2]);
   });
+  const cut30 = addDays_(date, -30);
+  const median = (v) => { if (!v.length) return 0; const a = v.slice().sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : Math.round((a[m - 1] + a[m]) / 2); };
+  const latestAt = items.reduce((m, r) => { const t = String(r[C.seenAt] || ''); return t > m ? t : m; }, '');
   const runs = getSheet_('runs').getDataRange().getValues().slice(1).filter((r) => r[0]);
   let last = null;
   for (let i = runs.length - 1; i >= 0; i--) {
@@ -331,6 +351,10 @@ function getDashboardData() {
       .filter((r) => latestSeen && daysBetween_(fmtDate_(r[C.lastSeen]), latestSeen) <= 1)
       .map((r) => {
         const sp = spark[r[C.key]] || {};
+        const days30 = Object.keys(sp).filter((d) => d >= cut30).map((d) => sp[d]);
+        const seenAt = String(r[C.seenAt] || '');
+        const kind = String(r[C.kind]);
+        const nm = String(r[C.name]).toLowerCase();
         return {
           key: String(r[C.key]), kind: String(r[C.kind]), cat: String(r[C.cat]), name: String(r[C.name]),
           url: 'https://www.tw.coupang.com' + String(r[C.url]),
@@ -340,9 +364,93 @@ function getDashboardData() {
           hitDate: fmtDate_(r[C.hitDate]), hitReason: String(r[C.hitReason] || ''), img: String(r[C.img] || ''),
           keyword: String(r[C.keyword] || ''), target: r[C.kind] === 'watch' ? targetOf_(String(r[C.keyword])) : 0,
           spark: Object.keys(sp).sort().map((d) => sp[d]),
+          typPrice: kind === 'outlet' ? 0 : median(days30),
+          newState: String(r[C.newState] || ''),
+          stale: latestAt ? seenAt !== latestAt : false,
+          lastSeen: seenAt ? fmtTime_(seenAt) : fmtDate_(r[C.lastSeen]),
+          offTopic: kind === 'outlet' && cores.length > 0 && !cores.some((c) => nm.indexOf(c) >= 0),
         };
       }),
   };
+}
+
+// ---------------- 儀表板快取：掃描完先做好，打開時直接給 ----------------
+// 先放 CacheService（最多 6 小時），再放隱藏的「_dash」分頁（不會過期）。改設定分頁時自動清掉。
+
+const DASH_CHUNK = 30000; // CacheService 每格最多 100KB，中文一字 3 bytes
+
+function saveDash_() {
+  const s = JSON.stringify(getDashboardData());
+  const parts = [];
+  for (let i = 0; i < s.length; i += DASH_CHUNK) parts.push(s.slice(i, i + DASH_CHUNK));
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName('_dash');
+  if (!sh) { sh = ss.insertSheet('_dash'); sh.hideSheet(); }
+  sh.clearContents();
+  ensureRows_(sh, parts.length);
+  sh.getRange(1, 1, parts.length, 1).setNumberFormat('@').setValues(parts.map((p) => [p]));
+  try {
+    const c = CacheService.getScriptCache();
+    const kv = { dash_n: String(parts.length) };
+    parts.forEach((p, i) => { kv['dash_' + i] = p; });
+    c.putAll(kv, 21600);
+  } catch (e) { /* 快取放不下就只用分頁 */ }
+  return s;
+}
+
+function readDash_() {
+  try {
+    const c = CacheService.getScriptCache();
+    const n = Number(c.get('dash_n')) || 0;
+    if (n) {
+      const keys = []; for (let i = 0; i < n; i++) keys.push('dash_' + i);
+      const got = c.getAll(keys);
+      if (keys.every((k) => got[k])) return keys.map((k) => got[k]).join('');
+    }
+  } catch (e) { /* 改讀分頁 */ }
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('_dash');
+  if (!sh || sh.getLastRow() < 1) return '';
+  const s = sh.getRange(1, 1, sh.getLastRow(), 1).getValues().map((r) => String(r[0])).join('');
+  return /^\{"today"/.test(s) ? s : '';
+}
+
+function clearDash_() {
+  try { CacheService.getScriptCache().removeAll(['dash_n']); } catch (e) { /* 沒有快取 */ }
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('_dash');
+  if (sh) sh.clearContents();
+}
+
+// 在「關鍵字」「規則」「追蹤清單」分頁改設定時，清掉快取，下次打開儀表板重算
+function onEdit(e) {
+  const n = e && e.range && e.range.getSheet().getName();
+  if (n === '關鍵字' || n === '規則' || n === '追蹤清單') clearDash_();
+}
+
+// history 同一天同一件只留一筆（同一天重掃時用新價格蓋掉舊的）
+function writeTodayHistory_(sh, date, hist) {
+  const last = sh.getLastRow();
+  let first = last + 1;
+  // 今天的資料都在最後面，往上找到今天的第一列
+  const STEP = 1000;
+  for (let end = last; end >= 2; end -= STEP) {
+    const start = Math.max(2, end - STEP + 1);
+    const dates = sh.getRange(start, 1, end - start + 1, 1).getValues();
+    let i = dates.length - 1;
+    while (i >= 0 && fmtDate_(dates[i][0]) === date) i--;
+    first = start + i + 1;
+    if (i >= 0) break;
+  }
+  const old = first <= last ? sh.getRange(first, 1, last - first + 1, H.history.length).getValues() : [];
+  const merged = {};
+  const order = [];
+  old.concat(hist).forEach((r) => {
+    if (!(r[1] in merged)) order.push(r[1]);
+    merged[r[1]] = [date, r[1], r[2], r[3], r[4]];
+  });
+  const rows = order.map((k) => merged[k]);
+  ensureRows_(sh, first + rows.length - 1);
+  if (old.length > rows.length) sh.getRange(first + rows.length, 1, old.length - rows.length, H.history.length).clearContent();
+  sh.getRange(first, 1, rows.length, H.history.length).setValues(rows);
 }
 
 // ---------------- 工具 ----------------
@@ -461,7 +569,8 @@ function setupConfig_() {
 
 function targetOf_(q) { return (WATCH[q] && WATCH[q].target) || 0; }
 
-function outletWorth_(price, newPrice) {
+function outletWorth_(price, newPrice, newState) {
+  if (newState === 'cheaper') return false; // 全新反而比較便宜
   const np = Number(newPrice) || 0;
   if (!np) return true; // 不知道全新價時不擋
   const save = np - price;

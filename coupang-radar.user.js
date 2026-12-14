@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.4
+// @version      3.5
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -43,7 +43,8 @@
   const EXCLUDE = /筆電|筆記型電腦|Laptop|iPad|平板|嬰|幼兒|兒童|寶寶/i;
 
   const DELAY_MS = 1200;               // 每頁間隔
-  const OFFER_DELAY_MS = 500;          // 福利品報價清單每筆間隔
+  const OFFER_DELAY_MS = 1500;         // 福利品報價清單每筆間隔（太密會被酷澎擋）
+  const OFFER_MAX = 25;                // 一次掃描最多讀幾件的報價清單
   const START_HOUR = 7;                // 台北時間幾點以後才自動掃
   const CHECK_EVERY_MS = 30 * 60000;   // 分頁一直開著時，每 30 分鐘檢查一次
   const WARMUP_MS = 5000;              // 酷澎分頁載入後先等幾秒再開始
@@ -147,7 +148,7 @@
     const url = '/next-api/offer-list?productId=' + x.id + '&itemId=' + x.itemId + '&selectedVendorItemId=' + x.vid;
     let r;
     try { r = await fetch(url, { credentials: 'include' }); } catch (e) { return null; }
-    if (r.status === 403 || r.status === 429) { scan.blocked = true; scan.errors.push({ q: x.name.slice(0, 20), offers: true, status: r.status }); return null; }
+    if (r.status === 403 || r.status === 429) { scan.offerStopped = true; scan.errors.push({ q: x.name.slice(0, 20), offers: true, status: r.status }); return null; }
     if (r.status !== 200) return null;
     const j = await r.json().catch(() => null);
     const list = (j && j.data && j.data.vendorItems) || [];
@@ -161,12 +162,19 @@
   }
 
   async function checkOutlets(scan) {
+    // 只有卡片看不出來的才讀報價清單：主價格比「最低」高時，主價格就是全新、「最低」就是福利品。
+    // 報價清單被擋（403）時不中斷整次掃描，剩下的改用卡片判斷。
     const done = {};
+    let calls = 0;
     for (const list of Object.values(scan.outlet)) {
       for (const x of list) {
-        if (scan.blocked) break;
-        if (!done[x.id]) { done[x.id] = { o: await offers(x, scan) }; await sleep(OFFER_DELAY_MS); }
-        const o = done[x.id].o;
+        const unclear = !(x.price && x.condLow && x.price > x.condLow);
+        if (unclear && !done[x.id] && !scan.offerStopped && !scan.blocked && calls < OFFER_MAX) {
+          calls++;
+          done[x.id] = { o: await offers(x, scan) };
+          await sleep(OFFER_DELAY_MS);
+        }
+        const o = done[x.id] ? done[x.id].o : null;
         if (o) {
           x.outletPrice = o.outletPrice;
           x.newPrice = o.newPrice;
@@ -188,7 +196,7 @@
     let exclude = EXCLUDE;
     try { if (kw && kw.exclude) exclude = new RegExp(kw.exclude, 'i'); } catch (e) { /* 用預設 */ }
     const t0 = Date.now();
-    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 4 };
+    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 4, offerStopped: false };
     for (const q of normal) {
       if (scan.blocked) break;   // 被擋就停，不重試、不繞過
       scan.normal[q] = (await searchPage(q, false, scan, exclude)).filter((x) => x.direct);

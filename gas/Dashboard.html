@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --ink: #1f2328; --muted: #6b7280; --line: #e6e3dc;
+    --accent: #c2410c; --accent-soft: #fff1e8; --good: #0f766e; --good-soft: #e6f4f2;
+    --warn: #8a6d00; --warn-soft: #fff7d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141414; --card: #1e1e1e; --ink: #ececec; --muted: #9aa0a6; --line: #2e2e2e;
+      --accent: #fb923c; --accent-soft: #3a2216; --good: #5eead4; --good-soft: #10302c;
+      --warn: #facc15; --warn-soft: #332b0a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 16px 14px 40px; }
+  h1 { font-size: 20px; margin: 0 0 2px; letter-spacing: .5px; }
+  .status { color: var(--muted); font-size: 13px; }
+  .notice { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; font-size: 13px; }
+  .notice.warn { background: var(--warn-soft); color: var(--warn); }
+  .notice.info { background: var(--good-soft); color: var(--good); }
+  .tabs { display: flex; gap: 6px; overflow-x: auto; margin: 16px -14px 8px; padding: 0 14px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: none; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+    padding: 6px 12px; border-radius: 999px; font-size: 14px; cursor: pointer; }
+  .tab.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .tab .n { opacity: .6; margin-left: 3px; font-size: 12px; }
+  .filter { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .filter input { width: 16px; height: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
+  .card.hit { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+  .b { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); }
+  .b.hit { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .b.low { background: var(--good-soft); color: var(--good); font-weight: 600; }
+  .b.grade { background: var(--warn-soft); color: var(--warn); }
+  .name { color: var(--ink); text-decoration: none; display: block; font-size: 15px; }
+  .row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; margin-top: 6px; }
+  .price { font-size: 22px; font-weight: 700; color: var(--accent); line-height: 1.2; }
+  .sub { font-size: 12px; color: var(--muted); }
+  .spark { flex: none; }
+  .spark polyline { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+  .spark circle { fill: var(--accent); }
+  .empty { text-align: center; color: var(--muted); padding: 40px 10px; }
+  .loading { text-align: center; color: var(--muted); padding: 60px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>酷澎撿便宜雷達</h1>
+  <div class="status" id="status">讀取中…</div>
+  <div id="notices"></div>
+  <div class="tabs" id="tabs"></div>
+  <label class="filter"><input type="checkbox" id="worthOnly" checked> 只看值得撿的</label>
+  <div id="list"><div class="loading">載入資料中…</div></div>
+</div>
+
+<script>
+const TAB_RANK = { '福利品': 0, '咖啡器具': 1, '杯子': 2, '滑鼠': 3, '日常消耗': 4 };
+const CAT_RANK = { '咖啡器具': 0, '杯子': 1, '滑鼠': 2, '福利品': 3, '日常消耗': 4, '其他': 5 };
+let DATA = null, cat = '全部';
+
+const money = n => '$' + Number(n || 0).toLocaleString('en-US');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const daysAgo = d => d ? Math.round((Date.parse(DATA.today) - Date.parse(d)) / 86400000) : 9999;
+
+function recentHit(x) { return x.hitDate && daysAgo(x.hitDate) <= 3; }
+function trueLow(x) { return x.kind === 'normal' && x.days >= DATA.minDays && x.lastPrice <= x.minPrice && x.lastPrice < x.maxPrice; }
+function worth(x) { return recentHit(x) || trueLow(x) || x.kind === 'outlet'; }
+function saving(x) { return x.kind === 'outlet' && x.newPrice ? x.newPrice - x.lastPrice : 0; }
+
+function spark(values) {
+  if (!values || values.length < 2) return '';
+  const w = 90, h = 30, min = Math.min(...values), max = Math.max(...values), span = max - min || 1;
+  const pts = values.map((v, i) => [i * w / (values.length - 1), h - 3 - (v - min) / span * (h - 6)]);
+  const last = pts[pts.length - 1];
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+    <polyline points="${pts.map(p => p.map(n => n.toFixed(1)).join(',')).join(' ')}"/>
+    <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="2.5"/></svg>`;
+}
+
+function card(x) {
+  const badges = [`<span class="b">${esc(x.cat)}</span>`];
+  if (recentHit(x)) badges.push(`<span class="b hit">${esc(x.hitReason)}</span>`);
+  else if (trueLow(x)) badges.push(`<span class="b low">歷史低價</span>`);
+  let priceHtml, subHtml;
+  if (x.kind === 'outlet') {
+    if (x.grade) badges.push(`<span class="b grade">${esc(x.grade.replace(/福利品\s*–\s*/, ''))}・非全新</span>`);
+    const s = saving(x);
+    priceHtml = `<div class="price">${money(x.lastPrice)}</div>`;
+    subHtml = x.newPrice ? `全新品 ${money(x.newPrice)}・省 ${money(s)}（${Math.round(s / x.newPrice * 100)}%）` : '福利品價';
+  } else {
+    priceHtml = `<div class="price">${money(x.lastPrice)}</div>`;
+    const parts = [];
+    if (x.days >= 2) parts.push(`歷史 ${money(x.minPrice)}–${money(x.maxPrice)}`);
+    if (x.ref) parts.push(`劃線 ${money(x.ref)}（僅參考）`);
+    parts.push(`追蹤 ${x.days} 天`);
+    subHtml = parts.join('・');
+  }
+  return `<div class="card ${recentHit(x) ? 'hit' : ''}">
+    <div class="badges">${badges.join('')}</div>
+    <a class="name" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.name)}</a>
+    <div class="row"><div>${priceHtml}<div class="sub">${subHtml}</div></div>${spark(x.spark)}</div>
+  </div>`;
+}
+
+function render() {
+  const worthOnly = document.getElementById('worthOnly').checked;
+  const pool = DATA.items.filter(x => !worthOnly || worth(x));
+  const CATS = ['全部', ...[...new Set(DATA.items.map(x => x.cat))].sort((a, b) => (TAB_RANK[a] ?? 9) - (TAB_RANK[b] ?? 9))];
+  const counts = {};
+  CATS.forEach(c => counts[c] = c === '全部' ? pool.length : pool.filter(x => x.cat === c).length);
+  document.getElementById('tabs').innerHTML = CATS.map(c =>
+    `<button class="tab ${c === cat ? 'on' : ''}" data-c="${c}">${c}<span class="n">${counts[c]}</span></button>`).join('');
+  document.querySelectorAll('.tab').forEach(b => b.onclick = () => { cat = b.dataset.c; render(); });
+
+  const list = pool.filter(x => cat === '全部' || x.cat === cat).sort((a, b) =>
+    (recentHit(b) - recentHit(a)) || (trueLow(b) - trueLow(a)) ||
+    ((CAT_RANK[a.cat] ?? 9) - (CAT_RANK[b.cat] ?? 9)) || (saving(b) - saving(a)) || (a.lastPrice - b.lastPrice));
+  document.getElementById('list').innerHTML = list.length ? list.map(card).join('') :
+    `<div class="empty">${worthOnly ? '目前沒有值得撿的。<br>取消勾選「只看值得撿的」可看所有追蹤中的商品。' : '還沒有資料。'}</div>`;
+}
+
+function renderHeader() {
+  const r = DATA.lastRun, n = [];
+  if (r) {
+    document.getElementById('status').textContent =
+      `上次掃描 ${r.finishedAt}（${r.device}）・商品 ${r.normal} 件・福利品 ${r.outlet} 筆${r.sec ? '・' + r.sec + ' 秒' : ''}`;
+    if (r.status === 'blocked') n.push(['warn', '上次掃描被酷澎擋下，資料可能不完整。']);
+    if (r.date !== DATA.today) n.push(['warn', '今天還沒掃描。用 Chrome 開任何網頁就會自動跑。']);
+  } else {
+    document.getElementById('status').textContent = '還沒有掃描紀錄';
+  }
+  const maxDays = DATA.items.reduce((m, x) => x.kind === 'normal' ? Math.max(m, x.days) : m, 0);
+  if (DATA.items.length && maxDays < DATA.minDays) {
+    n.push(['info', `價格歷史累積中（第 ${maxDays} / ${DATA.minDays} 天）。滿 ${DATA.minDays} 天後才開始判斷一般商品降價；福利品現在就會顯示。`]);
+  }
+  document.getElementById('notices').innerHTML = n.map(([t, m]) => `<div class="notice ${t}">${esc(m)}</div>`).join('');
+}
+
+document.getElementById('worthOnly').onchange = render;
+google.script.run
+  .withSuccessHandler(d => { DATA = d; renderHeader(); render(); })
+  .withFailureHandler(e => { document.getElementById('list').innerHTML = `<div class="empty">讀取失敗：${esc(e.message)}</div>`; })
+  .getDashboardData();
+</script>
+</body>
+</html>

@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F7F9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#16181B" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="撿便宜">
+<title>酷澎撿便宜雷達</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23FFD400'/%3E%3Ctext x='32' y='42' font-size='30' font-weight='700' text-anchor='middle' fill='%23E0352B' font-family='sans-serif'%3E撿%3C/text%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #F6F7F9;
+    --shelf: #FFFFFF;
+    --ink: #23272D;
+    --muted: #6A717B;
+    --faint: #E3E6EA;
+    --tag: #FFFFFF;
+    --tag-edge: #D5D9DE;
+    --yellow: #FFD400;
+    --red: #E0352B;
+    --blue: #2350C8;
+    --blue-soft: #E9EEFB;
+    --num: "Barlow Condensed", "PingFang TC", "Noto Sans TC", sans-serif;
+    --text: -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #16181B; --shelf: #1E2125; --ink: #ECEEF0; --muted: #98A0AA; --faint: #2C3036;
+      --tag: #F4F5F6; --tag-edge: #3A3F46; --blue: #8FA9F2; --blue-soft: #1E2638;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.55 var(--text); }
+  a { color: inherit; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
+  .page { max-width: 720px; margin: 0 auto;
+    padding: max(18px, env(safe-area-inset-top)) 16px calc(48px + env(safe-area-inset-bottom)); }
+
+  /* 頁首 */
+  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+  .brand { font-size: 14px; font-weight: 600; letter-spacing: .04em; }
+  .scan { font-size: 12px; color: var(--muted); text-align: right; }
+  .scan.stale { color: var(--red); }
+
+  /* 開頭的一句話答案 */
+  .answer { margin: 22px 0 6px; display: flex; align-items: center; gap: 14px; }
+  .answer .count { font: 700 64px/0.9 var(--num); letter-spacing: -.01em; }
+  .answer .count.zero { color: var(--muted); }
+  .answer h1 { margin: 0; font-size: 22px; line-height: 1.3; font-weight: 700; }
+  .answer p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .note { margin: 14px 0 0; padding: 10px 12px; border-left: 3px solid var(--yellow); background: var(--shelf);
+    font-size: 13px; color: var(--muted); }
+  .note.warn { border-left-color: var(--red); color: var(--ink); }
+
+  h2 { margin: 34px 0 4px; font-size: 17px; font-weight: 700; }
+  .h2-sub { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+
+  /* 貨架列 */
+  .shelf { background: var(--shelf); border-top: 1px solid var(--faint); border-bottom: 1px solid var(--faint); }
+  .row { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: center;
+    padding: 14px 4px 14px 14px; text-decoration: none; border-top: 1px dashed var(--faint); }
+  .row:first-child { border-top: 0; }
+  .row:hover .name { text-decoration: underline; text-underline-offset: 3px; }
+  .meta { font-size: 12px; color: var(--muted); }
+  .why { font-size: 12px; font-weight: 600; color: var(--red); }
+  .why.blue { color: var(--blue); }
+  .name { font-size: 14.5px; line-height: 1.45; margin: 1px 0 3px;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .sub { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .spark { display: block; }
+  .spark polyline { fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-linejoin: round; }
+  .spark circle { fill: var(--red); }
+
+  /* 價格標籤＋貼紙 */
+  .tag { position: relative; min-width: 104px; padding: 8px 12px 7px; margin-right: 10px;
+    background: var(--tag); color: #23272D; border: 1px solid var(--tag-edge); border-radius: 3px 10px 10px 3px;
+    text-align: right; }
+  .tag::before { content: ""; position: absolute; left: 6px; top: 50%; width: 6px; height: 6px; margin-top: -3px;
+    border-radius: 50%; background: var(--paper); box-shadow: inset 0 0 0 1px var(--tag-edge); }
+  .price { font: 700 26px/1 var(--num); letter-spacing: .01em; }
+  .price small { font-size: 15px; margin-right: 1px; }
+  .was { font: 500 13px/1.2 var(--num); color: #6A717B; text-decoration: line-through; }
+  .grade { font-size: 11px; color: #6A717B; margin-top: 2px; }
+  .sticker { position: absolute; top: -12px; left: -16px; min-width: 46px; height: 46px; padding: 0 6px;
+    display: grid; place-items: center; border-radius: 50%; transform: rotate(-12deg);
+    font: 700 15px/1 var(--num); text-align: center; white-space: nowrap;
+    background: var(--yellow); color: var(--red); box-shadow: 0 1px 0 rgba(0,0,0,.18); }
+  .sticker.red { background: var(--red); color: #fff; }
+  .sticker.blue { background: var(--blue); color: #fff; }
+  .sticker span { display: block; font-size: 10px; font-weight: 600; margin-top: -2px; }
+
+  /* 等降價 */
+  .watch .row { grid-template-columns: 1fr auto; }
+  .gap { font: 600 15px/1 var(--num); color: var(--blue); }
+  .gap.hit { color: var(--red); }
+  .watch-empty { padding: 14px; font-size: 13px; color: var(--muted); }
+
+  /* 瀏覽 */
+  .tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 16px 2px; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; font: 500 14px/1 var(--text); padding: 8px 12px; border-radius: 999px;
+    background: var(--shelf); color: var(--ink); border: 1px solid var(--faint); cursor: pointer; }
+  .chip[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .chip .n { font-family: var(--num); font-weight: 600; margin-left: 4px; opacity: .6; }
+  .search { flex: 1 1 180px; min-width: 0; font: 15px var(--text); padding: 9px 12px; border-radius: 10px;
+    border: 1px solid var(--faint); background: var(--shelf); color: var(--ink); }
+  .sort { font: 14px var(--text); padding: 9px 10px; border-radius: 10px; border: 1px solid var(--faint);
+    background: var(--shelf); color: var(--ink); }
+  .more { display: block; width: 100%; margin-top: 10px; padding: 12px; font: 14px var(--text);
+    background: transparent; border: 1px dashed var(--faint); border-radius: 10px; color: var(--muted); cursor: pointer; }
+  .empty { padding: 22px 14px; font-size: 13px; color: var(--muted); text-align: center; }
+  .loading { padding: 80px 0; text-align: center; color: var(--muted); }
+  footer { margin-top: 36px; font-size: 12px; color: var(--muted); line-height: 1.7; }
+  footer a { color: var(--muted); }
+  @media (min-width: 600px) {
+    .answer .count { font-size: 80px; }
+    .answer h1 { font-size: 26px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .sticker { animation: slap .35s cubic-bezier(.3,1.6,.5,1) both; }
+    @keyframes slap { from { transform: rotate(-30deg) scale(1.6); opacity: 0; } to { transform: rotate(-12deg) scale(1); opacity: 1; } }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <div class="brand">酷澎撿便宜雷達</div>
+    <div class="scan" id="scan"></div>
+  </div>
+  <main id="app"><div class="loading">讀取價格中…</div></main>
+  <footer id="foot"></footer>
+</div>
+
+<script>
+const API = 'https://script.google.com/macros/s/AKfycbyDxRoGvEdml0Kb1Lt4ILesgmBmw6IXL1EM52V33A8PVZ7bwwob0xmpT0aS9U0rM3Gk/exec?format=json';
+const SHEET = 'https://docs.google.com/spreadsheets/d/1-5JczEMcfU6hG9d4dbzqYhcECCIpEtHwWcoDp2Idg_g/edit';
+const CAT_ORDER = ['福利品', '咖啡器具', '杯子', '滑鼠', '日常消耗'];
+let D = null;
+const state = { cat: '全部', q: '', sort: 'deal', shown: 40 };
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const money = (n) => Number(n || 0).toLocaleString('en-US');
+const daysAgo = (d) => d ? Math.round((Date.parse(D.today) - Date.parse(d)) / 86400000) : 9999;
+
+// ---------- 判斷 ----------
+const recentHit = (x) => !!x.hitDate && daysAgo(x.hitDate) <= 3;
+const histLow = (x) => x.kind !== 'outlet' && x.days >= D.minDays && x.lastPrice <= x.minPrice && x.lastPrice < x.maxPrice;
+const save = (x) => x.kind === 'outlet' && x.newPrice ? x.newPrice - x.lastPrice : 0;
+const savePct = (x) => x.kind === 'outlet' && x.newPrice ? save(x) / x.newPrice : 0;
+const outletWorth = (x) => x.kind === 'outlet' && (savePct(x) >= D.outletMinPct || save(x) >= D.outletMinSave);
+const worth = (x) => recentHit(x) || histLow(x) || outletWorth(x);
+const score = (x) => (recentHit(x) ? 1e7 : 0) + (histLow(x) ? 1e6 : 0) + save(x) + (x.maxPrice ? (x.maxPrice - x.lastPrice) : 0);
+
+// ---------- 元件 ----------
+function spark(v) {
+  if (!v || v.length < 2) return '';
+  const w = 64, h = 18, lo = Math.min(...v), hi = Math.max(...v), span = hi - lo || 1;
+  const p = v.map((y, i) => [(i * w / (v.length - 1)).toFixed(1), (h - 2 - (y - lo) / span * (h - 4)).toFixed(1)]);
+  const [lx, ly] = p[p.length - 1];
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${p.map((q) => q.join(',')).join(' ')}"/><circle cx="${lx}" cy="${ly}" r="2.2"/></svg>`;
+}
+
+function sticker(x) {
+  if (x.kind === 'outlet' && save(x) > 0 && (outletWorth(x) || recentHit(x)))
+    return `<div class="sticker"><div>省${money(save(x))}<span>${Math.round(savePct(x) * 100)}%</span></div></div>`;
+  if (recentHit(x) && /目標價/.test(x.hitReason)) return `<div class="sticker blue">到價</div>`;
+  if (recentHit(x)) {
+    const m = x.hitReason.match(/(\d+)%/);
+    return `<div class="sticker red">${m ? '-' + m[1] + '%' : '降價'}</div>`;
+  }
+  if (histLow(x)) return `<div class="sticker">史低</div>`;
+  return '';
+}
+
+function why(x) {
+  if (recentHit(x)) return `<div class="why ${/目標價/.test(x.hitReason) ? 'blue' : ''}">${esc(x.hitReason)}</div>`;
+  if (histLow(x)) return `<div class="why">追蹤 ${x.days} 天來最低價</div>`;
+  return `<div class="meta">${esc(x.cat)}</div>`;
+}
+
+function row(x) {
+  const sub = [];
+  if (x.kind === 'outlet') sub.push('非全新品，購買前看清楚等級');
+  else if (x.days >= 2 && x.maxPrice > x.minPrice) sub.push(`${x.days} 天內 $${money(x.minPrice)}–$${money(x.maxPrice)}`);
+  else sub.push(`追蹤第 ${x.days} 天`);
+  const tagLower = x.kind === 'outlet'
+    ? (x.newPrice ? `<div class="was">$${money(x.newPrice)}</div>` : '') + (x.grade ? `<div class="grade">${esc(x.grade.replace(/福利品\s*–\s*/, ''))}</div>` : '')
+    : (x.ref && x.ref > x.lastPrice ? `<div class="was" title="劃線價僅供參考">$${money(x.ref)}</div>` : '');
+  return `<a class="row" href="${esc(x.url)}" target="_blank" rel="noopener">
+    <div>
+      ${why(x)}
+      <div class="name">${esc(x.name)}</div>
+      <div class="sub"><span>${sub.join('')}</span>${spark(x.spark)}</div>
+    </div>
+    <div class="tag">${sticker(x)}<div class="price"><small>$</small>${money(x.lastPrice)}</div>${tagLower}</div>
+  </a>`;
+}
+
+// ---------- 等降價（追蹤清單）----------
+function watchSection() {
+  if (!D.watch || !D.watch.length) return '';
+  const rows = D.watch.map((w) => {
+    const items = D.items.filter((x) => x.kind === 'watch' && x.keyword === w.q).sort((a, b) => a.lastPrice - b.lastPrice);
+    if (!items.length) {
+      return `<div class="watch-empty"><b style="color:var(--ink)">${esc(w.q)}</b>　這次沒有找到酷澎直售的商品${w.target ? `（目標 $${money(w.target)}）` : ''}</div>`;
+    }
+    const best = items[0];
+    let gapHtml = '';
+    if (w.target) {
+      const g = best.lastPrice - w.target;
+      gapHtml = g <= 0 ? `<span class="gap hit">已到目標價 $${money(w.target)}</span>` : `<span class="gap">離目標 $${money(w.target)} 還差 $${money(g)}</span>`;
+    }
+    const others = items.length > 1 ? `另有 ${items.length - 1} 款，最高 $${money(items[items.length - 1].lastPrice)}` : '';
+    return `<a class="row" href="${esc(best.url)}" target="_blank" rel="noopener">
+      <div>
+        <div class="why blue">${esc(w.q)}${w.note ? '　' + esc(w.note) : ''}</div>
+        <div class="name">${esc(best.name)}</div>
+        <div class="sub">${gapHtml}<span>${others}</span>${spark(best.spark)}</div>
+      </div>
+      <div class="tag">${sticker(best)}<div class="price"><small>$</small>${money(best.lastPrice)}</div>${best.days >= 2 && best.minPrice < best.lastPrice ? `<div class="grade">最低曾 $${money(best.minPrice)}</div>` : ''}</div>
+    </a>`;
+  }).join('');
+  return `<h2>等降價</h2><p class="h2-sub">每個項目顯示目前最便宜的那款。要新增或設目標價，改試算表的「追蹤清單」分頁。</p>
+    <div class="shelf watch">${rows}</div>`;
+}
+
+// ---------- 瀏覽全部 ----------
+function browseList() {
+  const q = state.q.trim().toLowerCase();
+  let list = D.items.filter((x) => x.kind !== 'watch')
+    .filter((x) => state.cat === '全部' || x.cat === state.cat)
+    .filter((x) => !q || x.name.toLowerCase().includes(q));
+  const sorters = {
+    deal: (a, b) => score(b) - score(a),
+    low: (a, b) => a.lastPrice - b.lastPrice,
+    high: (a, b) => b.lastPrice - a.lastPrice,
+  };
+  list.sort(sorters[state.sort]);
+  return list;
+}
+
+function renderBrowse() {
+  const list = browseList();
+  const shown = list.slice(0, state.shown);
+  $('#browse').innerHTML = shown.length
+    ? `<div class="shelf">${shown.map(row).join('')}</div>` +
+      (list.length > shown.length ? `<button class="more" id="more">再顯示 ${Math.min(40, list.length - shown.length)} 件（共 ${list.length} 件）</button>` : '')
+    : `<div class="empty">沒有符合的商品。換個分類，或清掉搜尋字。</div>`;
+  const more = $('#more');
+  if (more) more.onclick = () => { state.shown += 40; renderBrowse(); };
+  document.querySelectorAll('.chip').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.c === state.cat)));
+}
+
+function render() {
+  const items = D.items.filter((x) => x.kind !== 'watch');
+  const deals = items.filter(worth).sort((a, b) => score(b) - score(a));
+  const maxDays = items.reduce((m, x) => x.kind === 'normal' ? Math.max(m, x.days) : m, 0);
+  const r = D.lastRun;
+
+  // 頁首掃描狀態
+  const scanEl = $('#scan');
+  if (r) {
+    scanEl.textContent = `上次掃描 ${r.finishedAt}（${r.device}）`;
+    scanEl.classList.toggle('stale', r.date !== D.today);
+  } else scanEl.textContent = '還沒有掃描紀錄';
+
+  const notes = [];
+  if (r && r.status === 'blocked') notes.push(['warn', '上次掃描中途被酷澎擋下，資料可能不完整。明天會再試。']);
+  if (r && r.date !== D.today) notes.push(['warn', '今天還沒掃描。早上 7 點後用 Chrome 開任何網頁就會自動跑。']);
+  if (items.length && maxDays < D.minDays) notes.push(['', `一般商品的價格歷史累積到第 ${maxDays} 天，滿 ${D.minDays} 天才開始判斷降價。福利品和追蹤清單的目標價現在就有效。`]);
+
+  const cats = ['全部', ...CAT_ORDER.filter((c) => items.some((x) => x.cat === c)),
+    ...[...new Set(items.map((x) => x.cat))].filter((c) => !CAT_ORDER.includes(c))];
+  const count = (c) => c === '全部' ? items.length : items.filter((x) => x.cat === c).length;
+
+  $('#app').innerHTML = `
+    <section class="answer">
+      <div class="count ${deals.length ? '' : 'zero'}">${deals.length}</div>
+      <div>
+        <h1>${deals.length ? `件值得撿` : '今天沒有特別值得撿的'}</h1>
+        <p>${deals.length ? `福利品省 ${Math.round(D.outletMinPct * 100)}% 或 $${money(D.outletMinSave)} 以上、近期降價、或來到歷史低價` : '每天早上自動掃描，有變化會出現在這裡'}</p>
+      </div>
+    </section>
+    ${notes.map(([t, m]) => `<div class="note ${t}">${esc(m)}</div>`).join('')}
+    ${watchSection()}
+    <h2>值得撿</h2>
+    ${deals.length ? `<div class="shelf">${deals.map(row).join('')}</div>` : `<div class="shelf"><div class="empty">目前沒有。下面可以看所有追蹤中的商品。</div></div>`}
+    <h2>全部商品</h2>
+    <div class="tools">
+      <input class="search" id="q" type="search" placeholder="搜尋商品名稱" value="${esc(state.q)}" aria-label="搜尋商品名稱">
+      <select class="sort" id="sort" aria-label="排序">
+        <option value="deal">划算的在前</option><option value="low">價格低到高</option><option value="high">價格高到低</option>
+      </select>
+    </div>
+    <div class="chips" role="group" aria-label="分類">
+      ${cats.map((c) => `<button class="chip" data-c="${esc(c)}" aria-pressed="${c === state.cat}">${esc(c)}<span class="n">${count(c)}</span></button>`).join('')}
+    </div>
+    <div id="browse" style="margin-top:10px"></div>`;
+
+  $('#sort').value = state.sort;
+  $('#sort').onchange = (e) => { state.sort = e.target.value; state.shown = 40; renderBrowse(); };
+  $('#q').oninput = (e) => { state.q = e.target.value; state.shown = 40; renderBrowse(); };
+  document.querySelectorAll('.chip').forEach((c) => c.onclick = () => { state.cat = c.dataset.c; state.shown = 40; renderBrowse(); });
+  renderBrowse();
+
+  $('#foot').innerHTML = `價格是掃描當下的數字，福利品數量少、可能已售完，購買前以酷澎頁面為準。劃線價常灌水，只當參考。<br>
+    想改掃描的關鍵字、追蹤清單或通知門檻：<a href="${SHEET}" target="_blank" rel="noopener">打開設定試算表</a>`;
+}
+
+// ---------- 讀資料（先顯示上次快取，再更新）----------
+function load() {
+  try { const c = localStorage.getItem('radar-cache'); if (c) { D = JSON.parse(c); render(); } } catch (e) { /* 無快取 */ }
+  fetch(API).then((r) => r.json()).then((d) => {
+    D = d; render();
+    try { localStorage.setItem('radar-cache', JSON.stringify(d)); } catch (e) { /* 空間不足就算了 */ }
+  }).catch(() => {
+    if (!D) $('#app').innerHTML = `<div class="note warn" style="margin-top:28px">讀不到資料。確認網路正常後重新整理；如果一直這樣，可能是 Apps Script 部署被改過。</div>`;
+  });
+}
+load();
+</script>
+</body>
+</html>

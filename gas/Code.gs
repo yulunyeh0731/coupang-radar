@@ -1,0 +1,505 @@
+/**
+ * 酷澎撿便宜雷達 — Apps Script 後端
+ * 綁在 Google 試算表上。接收 Tampermonkey 腳本送來的掃描結果、存價格歷史、
+ * 判斷好康、寄 Gmail 通知，並提供手機版儀表板（網頁應用程式網址本身就是儀表板）。
+ *
+ * 第一次使用：選函式 setup → 執行 → 授權，到「執行記錄」複製 SECRET。
+ */
+
+const TZ = 'Asia/Taipei';
+const DASHBOARD_URL = 'https://yulunyeh0731.github.io/coupang-radar/';
+
+const CAT = {
+  'HARIO 濾杯': '咖啡器具', '濾杯': '咖啡器具', '咖啡濾紙': '咖啡器具', '手沖壺': '咖啡器具',
+  '日本咖啡杯': '杯子', '日本玻璃杯': '杯子', '津輕 玻璃杯': '杯子', '馬克杯': '杯子',
+  'Razer DeathAdder 滑鼠': '滑鼠',
+  "Kellogg's 格蘭諾拉": '日常消耗', '無糖茶': '日常消耗', '舒潔 衛生紙': '日常消耗',
+  '舒酸定 牙膏': '日常消耗', 'hetras 沐浴乳': '日常消耗', '曼秀雷敦 沐浴乳': '日常消耗',
+};
+
+// 好康判斷規則
+const RULES = {
+  MIN_DAYS: 7,            // 一般商品累積滿 7 天才判斷降價
+  DROP_VS_MIN: 0.85,      // 比歷史最低再低 15%
+  DROP_VS_LAST: 0.70,     // 或比上次記錄跌 30%
+  OUTLET_DROP: 0.90,      // 福利品價比上次再低 10%
+  OUTLET_GONE_SCANS: 2,   // 福利品連續 2 次掃描都沒出現、之後又出現，視為重新上架（以掃描次數算，電腦幾天沒開不會誤判）
+  OUTLET_MIN_PCT: 0.15,   // 福利品比全新便宜至少 15%…
+  OUTLET_MIN_SAVE: 1500,  // …或至少省 NT$1,500，才通知
+  EMAIL: 0,               // 1 = 有好康時寄 Gmail，0 = 不寄（只在儀表板看）
+  CLAIM_MINUTES: 10,      // 掃描認領逾時（分頁被關掉時，10 分鐘後可由別台重跑）
+  HISTORY_MAX_ROWS: 150000,
+};
+
+const H = {
+  items: ['key', 'id', 'kind', 'cat', 'keyword', 'name', 'url', 'firstSeen', 'lastSeen', 'days',
+    'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice'],
+  history: ['date', 'key', 'price', 'newPrice', 'ref'],
+  runs: ['date', 'status', 'startedAt', 'finishedAt', 'device', 'sec', 'normal', 'outlet', 'hits', 'errors'],
+};
+const C = H.items.reduce((o, h, i) => { o[h] = i; return o; }, {});
+
+// ---------------- 設定 ----------------
+
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ss.setSpreadsheetTimeZone(TZ);
+  Object.keys(H).forEach(getSheet_);
+  setupConfig_();
+  ['工作表1', 'Sheet1'].forEach((n) => {
+    const s = ss.getSheetByName(n);
+    if (s && s.getLastRow() === 0) ss.deleteSheet(s);
+  });
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('SECRET')) props.setProperty('SECRET', Utilities.getUuid().replace(/-/g, ''));
+  MailApp.getRemainingDailyQuota(); // 觸發寄信授權
+  Logger.log('SECRET（複製到 Tampermonkey 腳本）： ' + props.getProperty('SECRET'));
+  Logger.log('通知信會寄到： ' + Session.getEffectiveUser().getEmail());
+}
+
+// ---------------- 網頁進入點 ----------------
+
+function doGet(e) {
+  if (e && e.parameter && e.parameter.format === 'json') return json_(getDashboardData());
+  return HtmlService.createHtmlOutputFromFile('Dashboard')
+    .setTitle('酷澎撿便宜雷達')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function doPost(e) {
+  let body;
+  try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'bad json' }); }
+  const secret = PropertiesService.getScriptProperties().getProperty('SECRET');
+  if (!secret || body.secret !== secret) return json_({ ok: false, error: 'SECRET 不符' });
+  try {
+    const cfg = loadConfig_();
+    if (body.action === 'claim') return json_(Object.assign(claim_(body.device, body.force), { keywords: cfg }));
+    if (body.action === 'submit') return json_(submit_(body.scan, body.device));
+    return json_({ ok: false, error: 'unknown action' });
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message || err) });
+  }
+}
+
+// ---------------- 認領：兩台電腦一天只跑一次 ----------------
+
+function claim_(device, force) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = getSheet_('runs');
+    const date = today_();
+    const now = new Date();
+    if (!force) {
+      const rows = sh.getDataRange().getValues().slice(1);
+      for (const r of rows) {
+        if (fmtDate_(r[0]) !== date) continue;
+        if (r[1] === 'done' || r[1] === 'blocked') return { ok: true, run: false, reason: 'done' };
+        if (r[1] === 'running' && now - new Date(r[2]) < RULES.CLAIM_MINUTES * 60000) {
+          return { ok: true, run: false, reason: 'running' };
+        }
+      }
+    }
+    appendRows_(sh, [[date, 'running', now.toISOString(), '', device || '', '', '', '', '', '']]);
+    return { ok: true, run: true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------------- 收掃描結果 ----------------
+
+function submit_(scan, device) {
+  if (!scan || typeof scan !== 'object') return { ok: false, error: 'no scan' };
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const date = today_();
+    const itemsSh = getSheet_('items');
+    const rows = itemsSh.getDataRange().getValues().slice(1).filter((r) => r[0]);
+    const idx = {};
+    rows.forEach((r, i) => { idx[r[C.key]] = i; });
+    const firstRun = rows.length === 0;
+    // 今天以前成功掃描過的日期，用來判斷福利品「消失過幾次掃描」
+    const scanDates = {};
+    getSheet_('runs').getDataRange().getValues().slice(1).forEach((rr) => {
+      const d = fmtDate_(rr[0]);
+      if (rr[1] === 'done' && d < date) scanDates[d] = true;
+    });
+    const missedScans = (lastSeen) => Object.keys(scanDates).filter((d) => d > lastSeen).length;
+    const hist = [];
+    const hits = [];
+    const seen = {};
+    let nNormal = 0, nOutlet = 0, nWatch = 0;
+
+    // always：新福利品、重新上架一律通知（代表有新的一件可買）
+    const markHit = (r, reason, price, always) => {
+      r[C.hitDate] = date;
+      r[C.hitReason] = reason;
+      const notified = Number(r[C.notifiedPrice]) || 0;
+      if (always || !notified || price < notified) {
+        r[C.notifiedPrice] = price;
+        hits.push({
+          cat: r[C.cat], name: r[C.name], url: r[C.url], kind: r[C.kind], price,
+          newPrice: r[C.newPrice], ref: r[C.ref], grade: r[C.grade], reason,
+        });
+      }
+    };
+
+    const handle = (kind, kw, x) => {
+      if (!x || !x.id) return;
+      const key = kind + ':' + x.id;
+      if (seen[key]) return;
+      seen[key] = true;
+      const price = Number(kind === 'outlet' ? x.condLow : x.price);
+      if (!(price > 10)) return;
+      if (kind === 'outlet') nOutlet++; else if (kind === 'normal') nNormal++; else nWatch++;
+      const newPrice = kind === 'outlet' ? Number(x.price) || '' : '';
+      hist.push([date, key, price, newPrice, x.ref || '']);
+
+      let r;
+      let reason = '';
+      let always = false;
+      if (idx[key] === undefined) {
+        r = new Array(H.items.length).fill('');
+        r[C.key] = key;
+        r[C.id] = "'" + x.id;
+        r[C.kind] = kind;
+        r[C.cat] = kind === 'outlet' ? '福利品' : kind === 'watch' ? '追蹤清單' : (CAT[kw] || '其他');
+        r[C.keyword] = kw;
+        r[C.firstSeen] = date;
+        r[C.days] = 1;
+        r[C.minPrice] = price;
+        r[C.maxPrice] = price;
+        rows.push(r);
+        idx[key] = rows.length - 1;
+        if (kind === 'outlet' && !firstRun) { reason = '新福利品'; always = true; }
+        if (kind === 'watch' && targetOf_(kw) && price <= targetOf_(kw)) reason = '到目標價 $' + targetOf_(kw) + ' 以下';
+      } else {
+        r = rows[idx[key]];
+        const lastSeen = fmtDate_(r[C.lastSeen]);
+        const sameDay = lastSeen === date;
+        const prevLast = Number(r[C.lastPrice]);
+        const prevMin = Number(r[C.minPrice]);
+        r[C.days] = Number(r[C.days]) + (sameDay ? 0 : 1);
+        if (kind === 'outlet') {
+          if (!sameDay && missedScans(lastSeen) >= RULES.OUTLET_GONE_SCANS) { reason = '福利品重新上架'; always = true; }
+          else if (price <= prevLast * RULES.OUTLET_DROP) reason = '福利品降價 $' + prevLast + ' → $' + price;
+        } else if (kind === 'watch' && targetOf_(kw) && price <= targetOf_(kw)) {
+          reason = '到目標價 $' + targetOf_(kw) + ' 以下';
+        } else if (Number(r[C.days]) >= RULES.MIN_DAYS) {
+          if (price <= prevMin * RULES.DROP_VS_MIN) {
+            reason = '比歷史最低 $' + prevMin + ' 再低 ' + Math.round((1 - price / prevMin) * 100) + '%';
+          } else if (price <= prevLast * RULES.DROP_VS_LAST) {
+            reason = '比上次 $' + prevLast + ' 跌 ' + Math.round((1 - price / prevLast) * 100) + '%';
+          }
+        }
+        r[C.minPrice] = Math.min(prevMin, price);
+        r[C.maxPrice] = Math.max(Number(r[C.maxPrice]) || 0, price);
+        const notified = Number(r[C.notifiedPrice]) || 0;
+        if (notified && price > notified * 1.1) r[C.notifiedPrice] = ''; // 回漲後重置，下次再跌會再通知
+      }
+      r[C.name] = x.name;
+      r[C.url] = x.url || r[C.url];
+      r[C.lastSeen] = date;
+      r[C.lastPrice] = price;
+      r[C.newPrice] = newPrice;
+      r[C.ref] = x.ref || '';
+      r[C.grade] = x.grade || '';
+      if (reason && kind === 'outlet' && !outletWorth_(price, newPrice)) reason = '';
+      if (reason) markHit(r, reason, price, always);
+    };
+
+    Object.keys(scan.normal || {}).forEach((kw) => (scan.normal[kw] || []).forEach((x) => handle('normal', kw, x)));
+    Object.keys(scan.outlet || {}).forEach((kw) => (scan.outlet[kw] || []).forEach((x) => handle('outlet', kw, x)));
+    Object.keys(scan.watch || {}).forEach((kw) => (scan.watch[kw] || []).forEach((x) => handle('watch', kw, x)));
+
+    // 寫回 items
+    const W = H.items.length;
+    if (itemsSh.getLastRow() > 1) itemsSh.getRange(2, 1, itemsSh.getLastRow() - 1, W).clearContent();
+    if (rows.length) {
+      rows.forEach((r) => {
+        r[C.id] = "'" + String(r[C.id]).replace(/^'/, '');            // 商品 ID 保持文字，避免變成科學記號
+        if (/^[=+\-@]/.test(String(r[C.name]))) r[C.name] = "'" + String(r[C.name]).replace(/^'/, '');
+      });
+      ensureRows_(itemsSh, rows.length + 1);
+      itemsSh.getRange(2, 1, rows.length, W).setValues(rows);
+    }
+
+    // 寫入 history
+    const histSh = getSheet_('history');
+    if (hist.length) appendRows_(histSh, hist);
+    const extra = histSh.getLastRow() - 1 - RULES.HISTORY_MAX_ROWS;
+    if (extra > 0) histSh.deleteRows(2, extra);
+
+    // 更新 runs
+    const status = scan.blocked ? 'blocked' : 'done';
+    const runsSh = getSheet_('runs');
+    const runRows = runsSh.getDataRange().getValues();
+    let runRow = -1;
+    for (let i = runRows.length - 1; i >= 1; i--) {
+      if (fmtDate_(runRows[i][0]) === date && runRows[i][1] === 'running' && String(runRows[i][4]) === String(device || '')) {
+        runRow = i + 1;
+        break;
+      }
+    }
+    const runVals = [date, status, runRow > 0 ? runRows[runRow - 1][2] : '', new Date().toISOString(), device || '',
+      scan.sec || '', nNormal + nWatch, nOutlet, hits.length, (scan.errors || []).length ? JSON.stringify(scan.errors) : ''];
+    if (runRow > 0) runsSh.getRange(runRow, 1, 1, runVals.length).setValues([runVals]);
+    else appendRows_(runsSh, [runVals]);
+
+    // 通知
+    if (hits.length && RULES.EMAIL) sendHits_(hits, date);
+    if (scan.blocked && RULES.EMAIL) {
+      MailApp.sendEmail(me_(), '酷澎雷達：今天的掃描被酷澎擋下',
+        '今天的掃描在中途被酷澎擋下（' + JSON.stringify(scan.errors || []) + '），已停止、不會重試。\n' +
+        '偶爾發生是正常的；如果連續好幾天都這樣，再回來調整。\n\n儀表板：' + DASHBOARD_URL);
+    }
+    return { ok: true, firstRun, hits: hits.length, normal: nNormal, outlet: nOutlet, watch: nWatch };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ---------------- 通知信 ----------------
+
+function sendHits_(hits, date) {
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const money = (n) => '$' + Number(n).toLocaleString('en-US');
+  const rows = hits.map((h) => {
+    const url = 'https://www.tw.coupang.com' + h.url;
+    let price;
+    if (h.kind === 'outlet') {
+      const save = h.newPrice ? Number(h.newPrice) - h.price : 0;
+      price = '福利品 <b>' + money(h.price) + '</b>' + (h.newPrice ? '（全新 ' + money(h.newPrice) + '，省 ' + money(save) + '）' : '') +
+        (h.grade ? '<br><span style="color:#8a6d00">' + esc(h.grade) + '・非全新品</span>' : '');
+    } else {
+      price = '<b>' + money(h.price) + '</b>';
+    }
+    return '<tr><td style="padding:10px 0;border-bottom:1px solid #eee">' +
+      '<span style="color:#888;font-size:12px">' + esc(h.cat) + '・' + esc(h.reason) + '</span><br>' +
+      '<a href="' + esc(url) + '" style="color:#222;text-decoration:none">' + esc(h.name) + '</a><br>' +
+      '<span style="color:#c0392b">' + price + '</span></td></tr>';
+  }).join('');
+  const html = '<div style="font-family:system-ui,sans-serif;max-width:560px">' +
+    '<h3 style="margin:0 0 8px">酷澎撿便宜雷達：' + hits.length + ' 件</h3>' +
+    '<table style="width:100%;border-collapse:collapse">' + rows + '</table>' +
+    '<p style="color:#888;font-size:12px">價格是掃描當下的數字，福利品數量少、可能已售完；購買前請以酷澎頁面為準。<br>' +
+    '<a href="' + DASHBOARD_URL + '">打開儀表板</a></p></div>';
+  MailApp.sendEmail({
+    to: me_(),
+    subject: '酷澎撿便宜：' + hits.slice(0, 2).map((h) => h.name.slice(0, 16)).join('、') + (hits.length > 2 ? ' 等 ' + hits.length + ' 件' : ''),
+    htmlBody: html,
+  });
+}
+
+// ---------------- 儀表板資料 ----------------
+
+function getDashboardData() {
+  loadConfig_();
+  const date = today_();
+  const items = getSheet_('items').getDataRange().getValues().slice(1).filter((r) => r[0]);
+  const latestSeen = items.reduce((m, r) => { const d = fmtDate_(r[C.lastSeen]); return d > m ? d : m; }, '');
+  const cutoff = addDays_(date, -45);
+  const spark = {};
+  getSheet_('history').getDataRange().getValues().slice(1).forEach((h) => {
+    const d = fmtDate_(h[0]);
+    if (d < cutoff) return;
+    (spark[h[1]] = spark[h[1]] || {})[d] = Number(h[2]);
+  });
+  const runs = getSheet_('runs').getDataRange().getValues().slice(1).filter((r) => r[0]);
+  let last = null;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    if (runs[i][1] === 'done' || runs[i][1] === 'blocked') { last = runs[i]; break; }
+  }
+  return {
+    today: date,
+    minDays: RULES.MIN_DAYS,
+    outletMinPct: RULES.OUTLET_MIN_PCT,
+    outletMinSave: RULES.OUTLET_MIN_SAVE,
+    watch: Object.keys(WATCH).map((q) => ({ q, must: WATCH[q].must.join(' '), target: WATCH[q].target, note: WATCH[q].note })),
+    lastRun: last ? {
+      date: fmtDate_(last[0]), status: String(last[1]), finishedAt: fmtTime_(last[3]), device: String(last[4]),
+      sec: Number(last[5]) || 0, normal: Number(last[6]) || 0, outlet: Number(last[7]) || 0, hits: Number(last[8]) || 0,
+    } : null,
+    items: items
+      .filter((r) => latestSeen && daysBetween_(fmtDate_(r[C.lastSeen]), latestSeen) <= 1)
+      .map((r) => {
+        const sp = spark[r[C.key]] || {};
+        return {
+          key: String(r[C.key]), kind: String(r[C.kind]), cat: String(r[C.cat]), name: String(r[C.name]),
+          url: 'https://www.tw.coupang.com' + String(r[C.url]),
+          days: Number(r[C.days]) || 0, lastPrice: Number(r[C.lastPrice]) || 0,
+          minPrice: Number(r[C.minPrice]) || 0, maxPrice: Number(r[C.maxPrice]) || 0,
+          newPrice: Number(r[C.newPrice]) || 0, ref: Number(r[C.ref]) || 0, grade: String(r[C.grade] || ''),
+          hitDate: fmtDate_(r[C.hitDate]), hitReason: String(r[C.hitReason] || ''),
+          keyword: String(r[C.keyword] || ''), target: r[C.kind] === 'watch' ? targetOf_(String(r[C.keyword])) : 0,
+          spark: Object.keys(sp).sort().map((d) => sp[d]),
+        };
+      }),
+  };
+}
+
+// ---------------- 工具 ----------------
+
+function getSheet_(name) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(name);
+  if (!sh) {
+    sh = ss.insertSheet(name);
+    sh.getRange(1, 1, 1, H[name].length).setValues([H[name]]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function ensureRows_(sh, n) {
+  const max = sh.getMaxRows();
+  if (n > max) sh.insertRowsAfter(max, n - max);
+}
+
+function appendRows_(sh, values) {
+  const start = sh.getLastRow() + 1;
+  ensureRows_(sh, start + values.length - 1);
+  sh.getRange(start, 1, values.length, values[0].length).setValues(values);
+}
+
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function me_() { return Session.getEffectiveUser().getEmail(); }
+
+function today_() { return Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd'); }
+
+const isDate_ = (v) => Object.prototype.toString.call(v) === '[object Date]';
+
+function fmtDate_(v) {
+  if (isDate_(v)) return Utilities.formatDate(v, TZ, 'yyyy-MM-dd');
+  return String(v || '').slice(0, 10);
+}
+
+function fmtTime_(v) {
+  if (!v) return '';
+  const d = isDate_(v) ? v : new Date(v);
+  return isNaN(d) ? String(v) : Utilities.formatDate(d, TZ, 'MM/dd HH:mm');
+}
+
+function daysBetween_(a, b) {
+  if (!a || !b) return 9999;
+  return Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+}
+
+function addDays_(d, n) {
+  return Utilities.formatDate(new Date(Date.parse(d + 'T00:00:00+08:00') + n * 86400000), TZ, 'yyyy-MM-dd');
+}
+
+// ---------------- 可在試算表調整的設定（「關鍵字」「規則」分頁）----------------
+
+const DEFAULT_OUTLET = ['咖啡機', '磨豆機', '濾杯', '手沖壺', '日本 咖啡杯', '日本 馬克杯', '日本 玻璃杯', '吹風機', '電動牙刷', '吸塵器', '滑鼠', '鍵盤'];
+const DEFAULT_EXCLUDE = '筆電|筆記型電腦|Laptop|iPad|平板|嬰|幼兒|兒童|寶寶';
+const WATCH = {};   // 追蹤清單：關鍵字 → { must: [...], target, note }
+const DEFAULT_WATCH = [
+  ['Razer DeathAdder V3', 'DeathAdder V3', '', '想買，等降價'],
+  ['Razer DeathAdder V4', 'DeathAdder V4', '', '想買，等降價'],
+  ['家樂氏 醇粹巧莓', '醇粹巧莓', '', '纖穀脆 黑巧野莓（酷澎上的品名是「麥纖脆 醇粹巧莓」）'],
+];
+const RULE_NOTES = {
+  MIN_DAYS: '一般商品累積幾天的價格後，才開始判斷降價',
+  DROP_VS_MIN: '現價 ≤ 歷史最低 × 這個數字就通知（0.85 = 再低 15%）',
+  DROP_VS_LAST: '現價 ≤ 上次價格 × 這個數字就通知（0.7 = 跌 30%）',
+  OUTLET_DROP: '福利品價 ≤ 上次 × 這個數字就通知（0.9 = 再低 10%）',
+  OUTLET_GONE_SCANS: '福利品缺席幾次掃描後又出現，算「重新上架」並通知',
+  OUTLET_MIN_PCT: '福利品比全新便宜至少這個比例才通知（0.15 = 15%）',
+  OUTLET_MIN_SAVE: '或比全新至少省這麼多錢（NT$）也通知；兩個條件任一達到即可',
+  EMAIL: '有好康時寄 Gmail 通知：1 = 寄，0 = 不寄（只在儀表板看）',
+  EXCLUDE: '商品名含這些字就不記錄，用 | 分隔',
+};
+
+function setupConfig_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss.getSheetByName('關鍵字')) {
+    const sh = ss.insertSheet('關鍵字', 0);
+    const rows = [['關鍵字', '分類', '類型（一般／福利品）']];
+    Object.keys(CAT).forEach((k) => rows.push([k, CAT[k], '一般']));
+    DEFAULT_OUTLET.forEach((k) => rows.push([k, '福利品', '福利品']));
+    sh.getRange(1, 1, rows.length, 3).setValues(rows);
+    sh.getRange(1, 1, 1, 3).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(1, 220);
+  }
+  if (!ss.getSheetByName('規則')) {
+    const sh = ss.insertSheet('規則', 1);
+    sh.getRange(1, 1, 1, 3).setValues([['設定', '數值', '說明']]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(2, 260);
+    sh.setColumnWidth(3, 420);
+  }
+  // 規則分頁缺的設定自動補上（新版加了新規則時用）
+  const ruleSh = ss.getSheetByName('規則');
+  const have = ruleSh.getDataRange().getValues().map((r) => String(r[0]));
+  const add = Object.keys(RULE_NOTES).filter((k) => have.indexOf(k) < 0)
+    .map((k) => [k, k === 'EXCLUDE' ? DEFAULT_EXCLUDE : RULES[k], RULE_NOTES[k]]);
+  if (add.length) appendRows_(ruleSh, add);
+  if (!ss.getSheetByName('追蹤清單')) {
+    const sh = ss.insertSheet('追蹤清單', 0);
+    const rows = [['搜尋關鍵字', '商品名稱要包含（空白分隔，可留空）', '目標價（到這個價以下就通知，可留空）', '備註']];
+    DEFAULT_WATCH.forEach((w) => rows.push(w));
+    sh.getRange(1, 1, rows.length, 4).setValues(rows);
+    sh.getRange(1, 1, 1, 4).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(1, 220);
+    sh.setColumnWidth(2, 240);
+    sh.setColumnWidth(3, 240);
+  }
+}
+
+function targetOf_(q) { return (WATCH[q] && WATCH[q].target) || 0; }
+
+function outletWorth_(price, newPrice) {
+  const np = Number(newPrice) || 0;
+  if (!np) return true; // 不知道全新價時不擋
+  const save = np - price;
+  return save / np >= RULES.OUTLET_MIN_PCT || save >= RULES.OUTLET_MIN_SAVE;
+}
+
+// 讀兩個設定分頁：更新 CAT 與 RULES，並回傳給掃描腳本用的關鍵字清單
+function loadConfig_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  setupConfig_(); // 舊試算表自動補上新分頁、新規則
+  const cfg = { normal: [], outlet: [], watch: [], exclude: DEFAULT_EXCLUDE };
+  const kwSh = ss.getSheetByName('關鍵字');
+  if (kwSh) {
+    Object.keys(CAT).forEach((k) => delete CAT[k]);
+    kwSh.getDataRange().getValues().slice(1).forEach((r) => {
+      const kw = String(r[0] || '').trim();
+      if (!kw) return;
+      if (/福利/.test(String(r[2]))) cfg.outlet.push(kw);
+      else { cfg.normal.push(kw); CAT[kw] = String(r[1] || '其他').trim() || '其他'; }
+    });
+  } else {
+    cfg.normal = Object.keys(CAT);
+    cfg.outlet = DEFAULT_OUTLET.slice();
+  }
+  Object.keys(WATCH).forEach((k) => delete WATCH[k]);
+  const wSh = ss.getSheetByName('追蹤清單');
+  if (wSh) {
+    wSh.getDataRange().getValues().slice(1).forEach((r) => {
+      const q = String(r[0] || '').trim();
+      if (!q) return;
+      const must = String(r[1] || '').trim().split(/\s+/).filter(Boolean);
+      const target = Number(String(r[2] || '').replace(/[^\d.]/g, '')) || 0;
+      WATCH[q] = { must, target, note: String(r[3] || '') };
+      cfg.watch.push({ q, must });
+    });
+  }
+  const ruleSh = ss.getSheetByName('規則');
+  if (ruleSh) {
+    ruleSh.getDataRange().getValues().slice(1).forEach((r) => {
+      const k = String(r[0] || '').trim();
+      if (k === 'EXCLUDE') cfg.exclude = String(r[1] || '');
+      else if (k in RULES && r[1] !== '' && !isNaN(Number(r[1]))) RULES[k] = Number(r[1]);
+    });
+  }
+  return cfg;
+}

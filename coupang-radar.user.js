@@ -1,0 +1,252 @@
+// ==UserScript==
+// @name         酷澎撿便宜雷達
+// @namespace    lun.coupang-radar
+// @version      3.0
+// @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
+// @match        *://*/*
+// @noframes
+// @run-at       document-idle
+// @grant        GM_xmlhttpRequest
+// @grant        GM_registerMenuCommand
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_openInTab
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
+// @updateURL    https://yulunyeh0731.github.io/coupang-radar/coupang-radar.user.js
+// @downloadURL  https://yulunyeh0731.github.io/coupang-radar/coupang-radar.user.js
+// ==/UserScript==
+
+/*
+ * 運作方式（v2）：
+ *   該掃描時，在背景開一個酷澎分頁，讓酷澎頁面正常載入（通過它自己的驗證），
+ *   再在那個分頁裡用同網域請求掃描 26 組關鍵字，結果送到 Apps Script，完成後自動關閉分頁。
+ *   v1 從其他網站跨站請求酷澎，驗證 cookie 過期後會拿到空頁面，所以改成這樣。
+ */
+(function () {
+  'use strict';
+
+  const CONFIG = {
+    GAS_URL: 'https://script.google.com/macros/s/AKfycbyDxRoGvEdml0Kb1Lt4ILesgmBmw6IXL1EM52V33A8PVZ7bwwob0xmpT0aS9U0rM3Gk/exec',
+  };
+  const COUPANG = 'https://www.tw.coupang.com';
+  const DASHBOARD = 'https://yulunyeh0731.github.io/coupang-radar/';
+  const HASH_AUTO = '#coupang-radar';
+  const HASH_FORCE = '#coupang-radar-force';
+
+  // 備用清單：平常以試算表「關鍵字」「規則」分頁為準
+  const NORMAL = ['HARIO 濾杯', '濾杯', '咖啡濾紙', '手沖壺', '日本咖啡杯', '日本玻璃杯',
+    '津輕 玻璃杯', '馬克杯', 'Razer DeathAdder 滑鼠', "Kellogg's 格蘭諾拉", '無糖茶',
+    '舒潔 衛生紙', '舒酸定 牙膏', 'hetras 沐浴乳', '曼秀雷敦 沐浴乳'];
+  const OUTLET = ['咖啡機', '磨豆機', '濾杯', '手沖壺', '咖啡杯', '吹風機', '吸塵器',
+    '電動牙刷', '滑鼠', '鍵盤', '寵物用品'];
+  const EXCLUDE = /筆電|筆記型電腦|Laptop|iPad|平板|嬰|幼兒|兒童|寶寶/i;
+
+  const DELAY_MS = 1200;               // 每頁間隔
+  const START_HOUR = 7;                // 台北時間幾點以後才自動掃
+  const CHECK_EVERY_MS = 30 * 60000;   // 分頁一直開著時，每 30 分鐘檢查一次
+  const WARMUP_MS = 5000;              // 酷澎分頁載入後先等幾秒再開始
+  const TAB_TIMEOUT_MS = 5 * 60000;    // 背景分頁最多留 5 分鐘
+
+  const isCoupang = location.hostname === 'www.tw.coupang.com';
+  const secret = () => GM_getValue('secret', '');
+  const device = () => GM_getValue('device', '未命名電腦');
+  const isConfigured = () => secret().length >= 16;
+  const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
+  const hourTPE = () => Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei', hour: 'numeric', hourCycle: 'h23' }));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const due = () => isConfigured() && GM_getValue('doneDate') !== today() && hourTPE() >= START_HOUR;
+
+  // ---------- Apps Script ----------
+  function gas(payload) {
+    return new Promise((resolve) => {
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: CONFIG.GAS_URL,
+        data: JSON.stringify({ ...payload, secret: secret(), device: device() }),
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        timeout: 60000,
+        onload: (r) => { try { resolve(JSON.parse(r.responseText)); } catch (e) { resolve({ ok: false, error: 'Apps Script 回應異常（HTTP ' + r.status + '）' }); } },
+        onerror: () => resolve({ ok: false, error: '網路錯誤' }),
+        ontimeout: () => resolve({ ok: false, error: '逾時' }),
+      });
+    });
+  }
+
+  // ---------- 解析（2026-12-14 實測過的 DOM 結構）----------
+  const num = (s) => (s ? parseInt(String(s).replace(/[^\d]/g, ''), 10) : null);
+  const leaf = (root, re, ex) => [...root.querySelectorAll('span,strong,div')]
+    .find((e) => e.children.length === 0 && re.test(e.textContent.trim()) && !(ex && e.closest(ex)));
+
+  function parse(html, limit, exclude) {
+    exclude = exclude || /$^/;
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return [...doc.querySelectorAll('ul#product-list > li')].map((li) => {
+      const a = li.querySelector('a[href*="/products/"]');
+      const path = a?.getAttribute('href')?.split('?')[0] || '';
+      const name = li.querySelector('[class*="productName"]')?.textContent.trim().replace(/\s+/g, ' ');
+      const lowLabel = leaf(li, /^最低$/);
+      let condLow = null;
+      if (lowLabel) {
+        let n = lowLabel.nextElementSibling;
+        while (n && n.tagName !== 'STRONG') n = n.nextElementSibling;
+        condLow = num(n?.textContent);
+      }
+      return {
+        id: (path.match(/-(\d+)$/) || [])[1] || null,
+        url: path.replace(/^https?:\/\/[^/]+/, ''),
+        name,
+        price: num(leaf(li, /^\$\s?[\d,]+$/, 'del')?.textContent),
+        ref: num(li.querySelector('del')?.textContent),
+        direct: /酷澎直售/.test(li.textContent),
+        grade: lowLabel ? (leaf(li, /福利品/)?.textContent.trim() || null) : null,
+        condLow,
+      };
+    }).filter((x) => x.id && x.name && x.price > 10 && !exclude.test(x.name)).slice(0, limit);
+  }
+
+  // ---------- 掃描（只在酷澎分頁裡執行，同網域請求）----------
+  async function searchPage(q, outlet, scan, exclude, limit) {
+    const url = '/search?q=' + encodeURIComponent(q) + '&channel=user' + (outlet ? '&offerCondition=PACKAGE_DAMAGED%2CRETURN' : '');
+    let status = 'error', text = '';
+    try {
+      const r = await fetch(url, { credentials: 'include' });
+      status = r.status;
+      text = await r.text();
+    } catch (e) { /* 網路錯誤 */ }
+    if (status !== 200 || !text.includes('product-list')) {
+      scan.errors.push({ q, outlet, status, note: status === 200 ? 'no product list' : undefined });
+      if (status === 403 || status === 429 || /Access Denied/i.test(text)) scan.blocked = true;
+      return [];
+    }
+    return parse(text, limit || (outlet ? 60 : 15), exclude);
+  }
+
+  async function scanAll(kw) {
+    const normal = kw && kw.normal && kw.normal.length ? kw.normal : NORMAL;
+    const outletList = kw && kw.outlet ? kw.outlet : OUTLET;
+    let exclude = EXCLUDE;
+    try { if (kw && kw.exclude) exclude = new RegExp(kw.exclude, 'i'); } catch (e) { /* 用預設 */ }
+    const t0 = Date.now();
+    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 3 };
+    for (const q of normal) {
+      if (scan.blocked) break;   // 被擋就停，不重試、不繞過
+      scan.normal[q] = (await searchPage(q, false, scan, exclude)).filter((x) => x.direct);
+      await sleep(DELAY_MS);
+    }
+    for (const q of outletList) {
+      if (scan.blocked) break;
+      scan.outlet[q] = (await searchPage(q, true, scan, exclude)).filter((x) => x.condLow);
+      await sleep(DELAY_MS);
+    }
+    // 追蹤清單：搜尋後只留商品名稱包含指定字詞（不分大小寫）的酷澎直售商品
+    for (const w of (kw && kw.watch) || []) {
+      if (scan.blocked) break;
+      const must = (w.must || []).map((m) => m.toLowerCase());
+      scan.watch[w.q] = (await searchPage(w.q, false, scan, null, 36))
+        .filter((x) => x.direct && must.every((m) => x.name.toLowerCase().includes(m)));
+      await sleep(DELAY_MS);
+    }
+    scan.sec = Math.round((Date.now() - t0) / 1000);
+    // 全部頁面都沒拿到商品（不是被擋）時視為異常，不要當成正常的一天
+    const total = Object.values(scan.normal).flat().length + Object.values(scan.outlet).flat().length + Object.values(scan.watch).flat().length;
+    scan.empty = total === 0;
+    return scan;
+  }
+
+  function finish(msg, type) {
+    GM_setValue('lastResult', { msg, type: type || '', at: Date.now() });
+    toast(msg, type);
+  }
+
+  async function runHere(force) {
+    if (!isConfigured()) { finish('酷澎雷達：還沒設定 SECRET（選單「酷澎雷達：設定」）', 'warn'); return; }
+    if (!force && Date.now() - GM_getValue('runningSince', 0) < 10 * 60000) return;
+    GM_setValue('runningSince', Date.now());
+    try {
+      const c = await gas({ action: 'claim', force: !!force });
+      if (!c.ok) { finish('酷澎雷達：連不到 Apps Script（' + (c.error || '未知錯誤') + '）', 'warn'); return; }
+      if (!c.run) { if (c.reason === 'done') GM_setValue('doneDate', today()); GM_setValue('lastResult', { msg: '', at: Date.now() }); return; }
+      toast('酷澎雷達：掃描中，約 1 分鐘，請先不要關閉這個分頁…');
+      await sleep(WARMUP_MS);
+      const scan = await scanAll(c.keywords);
+      if (scan.empty && !scan.blocked) {
+        // 不送出空資料：後端的認領 10 分鐘後失效，稍後可重試；同一天最多試 2 次
+        const k = 'emptyCount_' + today();
+        const n = GM_getValue(k, 0) + 1;
+        GM_setValue(k, n);
+        if (n >= 2) GM_setValue('doneDate', today());
+        finish('酷澎雷達：這次沒抓到任何商品（酷澎頁面可能改版或暫時異常）' + (n >= 2 ? '，今天先不再試' : '，稍後會再試一次'), 'warn');
+        return;
+      }
+      const r = await gas({ action: 'submit', scan });
+      if (!r.ok) { finish('酷澎雷達：上傳失敗（' + (r.error || '未知錯誤') + '）', 'warn'); return; }
+      GM_setValue('doneDate', today());
+      if (scan.blocked) finish('酷澎雷達：今天被酷澎擋下，已停止，明天再試', 'warn');
+      else if (r.firstRun) finish(`酷澎雷達：首次掃描完成，記錄 ${r.normal} 件商品、${r.outlet} 筆福利品，開始累積價格歷史`);
+      else if (r.hits > 0) finish(`酷澎雷達：發現 ${r.hits} 件好康，點這裡看儀表板`, 'hit');
+      else finish(force ? `酷澎雷達：掃描完成（${r.normal} 件＋福利品 ${r.outlet} 筆＋追蹤 ${r.watch || 0} 件），今天沒有新好康` : '');
+    } finally {
+      GM_setValue('runningSince', 0);
+    }
+  }
+
+  // ---------- 從其他網頁觸發：背景開酷澎分頁 ----------
+  function launch(force) {
+    if (!isConfigured()) { toast('酷澎雷達：還沒設定 SECRET（選單「酷澎雷達：設定」）', 'warn'); return; }
+    if (!force && Date.now() - GM_getValue('tabOpenedAt', 0) < TAB_TIMEOUT_MS) return; // 已有分頁在跑
+    const openedAt = Date.now();
+    GM_setValue('tabOpenedAt', openedAt);
+    if (force) toast('酷澎雷達：在背景開啟酷澎分頁掃描，約 1 分鐘…');
+    const tab = GM_openInTab(COUPANG + '/' + (force ? HASH_FORCE : HASH_AUTO), { active: false, insert: true, setParent: true });
+    const timer = setInterval(() => {
+      const res = GM_getValue('lastResult', null);
+      const done = res && res.at > openedAt;
+      if (done || Date.now() - openedAt > TAB_TIMEOUT_MS) {
+        clearInterval(timer);
+        try { tab.close(); } catch (e) { /* 已關閉 */ }
+        GM_setValue('tabOpenedAt', 0);
+        if (done && res.msg) toast(res.msg, res.type);
+      }
+    }, 3000);
+  }
+
+  // ---------- 提示框 ----------
+  function toast(msg, type) {
+    if (!msg || !document.body) return;
+    const el = document.createElement('div');
+    const bg = type === 'hit' ? '#c0392b' : type === 'warn' ? '#8a6d00' : '#2d3436';
+    el.textContent = msg;
+    el.style.cssText = `position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:340px;padding:12px 14px;
+      background:${bg};color:#fff;border-radius:10px;font:14px/1.5 system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.3);cursor:pointer`;
+    el.onclick = () => { GM_openInTab(DASHBOARD, { active: true }); el.remove(); };
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), type === 'hit' ? 30000 : 12000);
+  }
+
+  // ---------- 選單 ----------
+  GM_registerMenuCommand('酷澎雷達：設定（SECRET、裝置名稱）', async () => {
+    const s = (window.prompt('貼上 SECRET（Apps Script 裡那串 32 個英數字）', secret()) || '').trim();
+    if (s) GM_setValue('secret', s);
+    const d = (window.prompt('這台電腦的名稱（例如：公司、家裡）', GM_getValue('device', '')) || '').trim();
+    if (d) GM_setValue('device', d);
+    if (!isConfigured()) { toast('酷澎雷達：SECRET 看起來不完整，請再設定一次', 'warn'); return; }
+    // 後端先驗 SECRET 才看 action，回「unknown action」代表連線與 SECRET 都正確
+    const c = await gas({ action: 'ping' });
+    const ok = c.ok || c.error === 'unknown action';
+    toast(ok ? `酷澎雷達：設定完成（${device()}），連線正常` : '酷澎雷達：連線失敗（' + (c.error || '未知錯誤') + '）', ok ? '' : 'warn');
+  });
+  GM_registerMenuCommand('酷澎雷達：立即掃描（今天已掃也重跑）', () => (isCoupang ? runHere(true) : launch(true)));
+  GM_registerMenuCommand('酷澎雷達：打開儀表板', () => GM_openInTab(DASHBOARD, { active: true }));
+
+  // ---------- 自動執行 ----------
+  if (isCoupang && (location.hash === HASH_AUTO || location.hash === HASH_FORCE)) {
+    const force = location.hash === HASH_FORCE;
+    history.replaceState(null, '', location.pathname + location.search);
+    runHere(force).then(() => { try { window.close(); } catch (e) { /* 由開啟者關閉 */ } });
+    return;
+  }
+  const maybeRun = () => { if (due()) (isCoupang ? runHere(false) : launch(false)); };
+  setTimeout(maybeRun, 8000);
+  setInterval(maybeRun, CHECK_EVERY_MS);
+})();

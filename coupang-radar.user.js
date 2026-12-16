@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.6
+// @version      3.7
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -48,6 +48,7 @@
   const START_HOUR = 7;                // 台北時間幾點以後才自動掃
   const CHECK_EVERY_MS = 30 * 60000;   // 分頁一直開著時，每 30 分鐘檢查一次
   const WARMUP_MS = 5000;              // 酷澎分頁載入後先等幾秒再開始
+  const EMPTY_PAGE_BYTES = 50000;     // 搜尋頁小於這個大小又沒有商品清單 → 當成被擋
   const TAB_TIMEOUT_MS = 5 * 60000;    // 背景分頁最多留 5 分鐘
 
   const isCoupang = location.hostname === 'www.tw.coupang.com';
@@ -149,8 +150,11 @@
       text = await r.text();
     } catch (e) { /* 網路錯誤 */ }
     if (status !== 200 || !text.includes('product-list')) {
-      scan.errors.push({ q, outlet, status, note: status === 200 ? 'no product list' : undefined });
-      if (status === 403 || status === 429 || /Access Denied/i.test(text)) scan.blocked = true;
+      // 回 200 但只是一小頁、沒有商品清單：酷澎擋自動請求時會這樣（2026-12-16 實測約 3KB，正常搜尋頁約 700KB）。
+      // 當成被擋：停下、照樣上傳，紀錄寫 blocked，不會卡在 running。
+      const tiny = status === 200 && text.length < EMPTY_PAGE_BYTES;
+      scan.errors.push({ q, outlet, status, note: status === 200 ? (tiny ? 'empty page ' + text.length + 'B' : 'no product list') : undefined });
+      if (status === 403 || status === 429 || tiny || /Access Denied/i.test(text)) scan.blocked = true;
       return [];
     }
     return parse(text, limit || 60, exclude);

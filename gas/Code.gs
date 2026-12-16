@@ -29,12 +29,13 @@ const RULES = {
   EMAIL: 0,               // 1 = 有好康時寄 Gmail，0 = 不寄（只在儀表板看）
   CLAIM_MINUTES: 10,      // 掃描認領逾時（分頁被關掉時，10 分鐘後可由別台重跑）
   HISTORY_MAX_ROWS: 150000,
+  FLASH_MIN_PCT: 0.5,     // 限時特價（搜尋結果上有倒數計時）比劃線價便宜至少 50%，不用等 7 天就列出
 };
 
 const H = {
   items: ['key', 'id', 'kind', 'cat', 'keyword', 'name', 'url', 'firstSeen', 'lastSeen', 'days',
     'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice', 'img',
-    'newState', 'seenAt'],
+    'newState', 'seenAt', 'flashEnd'],
   history: ['date', 'key', 'price', 'newPrice', 'ref'],
   runs: ['date', 'status', 'startedAt', 'finishedAt', 'device', 'sec', 'normal', 'outlet', 'hits', 'errors'],
 };
@@ -221,6 +222,11 @@ function submit_(scan, device) {
       r[C.img] = x.img || r[C.img] || '';
       r[C.newState] = newState;
       r[C.seenAt] = scanAt;
+      // 限時特價：卡片有倒數、而且比劃線價便宜夠多，不用等 7 天
+      const flashEnd = kind !== 'outlet' && Number(x.flashEnd) > Date.now() ? Number(x.flashEnd) : '';
+      r[C.flashEnd] = flashEnd;
+      const fp = flashEnd && Number(ref) > price ? (Number(ref) - price) / Number(ref) : 0;
+      if (!reason && fp >= RULES.FLASH_MIN_PCT) reason = '限時特價 −' + Math.round(fp * 100) + '%';
       if (reason && kind === 'outlet' && !outletWorth_(price, newPrice, newState)) reason = '';
       if (reason) markHit(r, reason, price, always);
     };
@@ -342,6 +348,7 @@ function getDashboardData() {
     minDays: RULES.MIN_DAYS,
     outletMinPct: RULES.OUTLET_MIN_PCT,
     outletMinSave: RULES.OUTLET_MIN_SAVE,
+    flashMinPct: RULES.FLASH_MIN_PCT,
     watch: Object.keys(WATCH).map((q) => ({ q, must: WATCH[q].must.join(' '), target: WATCH[q].target, note: WATCH[q].note })),
     lastRun: last ? {
       date: fmtDate_(last[0]), status: String(last[1]), finishedAt: fmtTime_(last[3]), device: String(last[4]),
@@ -366,6 +373,7 @@ function getDashboardData() {
           spark: Object.keys(sp).sort().map((d) => sp[d]),
           typPrice: kind === 'outlet' ? 0 : median(days30),
           newState: String(r[C.newState] || ''),
+          flashEnd: Number(r[C.flashEnd]) || 0,
           stale: latestAt ? seenAt !== latestAt : false,
           lastSeen: seenAt ? fmtTime_(seenAt) : fmtDate_(r[C.lastSeen]),
           offTopic: kind === 'outlet' && cores.length > 0 && !cores.some((c) => nm.indexOf(c) >= 0),
@@ -525,6 +533,7 @@ const RULE_NOTES = {
   OUTLET_GONE_SCANS: '福利品缺席幾次掃描後又出現，算「重新上架」並通知',
   OUTLET_MIN_PCT: '福利品比全新便宜至少這個比例才通知（0.15 = 15%）',
   OUTLET_MIN_SAVE: '或比全新至少省這麼多錢（NT$）也通知；兩個條件任一達到即可',
+  FLASH_MIN_PCT: '限時特價（有倒數計時）比劃線價便宜至少這個比例，就立刻列出（0.5 = 5 折以下）',
   EMAIL: '有好康時寄 Gmail 通知：1 = 寄，0 = 不寄（只在儀表板看）',
   EXCLUDE: '商品名含這些字就不記錄，用 | 分隔',
 };
@@ -615,5 +624,6 @@ function loadConfig_() {
       else if (k in RULES && r[1] !== '' && !isNaN(Number(r[1]))) RULES[k] = Number(r[1]);
     });
   }
+  cfg.flashMinPct = RULES.FLASH_MIN_PCT;
   return cfg;
 }

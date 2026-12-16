@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.5
+// @version      3.6
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -80,8 +80,23 @@
   const leaf = (root, re, ex) => [...root.querySelectorAll('span,strong,div')]
     .find((e) => e.children.length === 0 && re.test(e.textContent.trim()) && !(ex && e.closest(ex)));
 
+  // 限時特價：搜尋頁上「特價 · 16:10:59」的倒數是瀏覽器畫的，HTML 裡沒有；
+  // 頁面附帶的商品資料裡每件有 discountExpireTime（結束時間），有它的才會顯示倒數（2026-12-16 實測 18/18 對得上）。
+  function flashEnds(html) {
+    const t = html.replace(/\\\\\\"/g, '"').replace(/\\"/g, '"');
+    const map = {};
+    let last = null;
+    for (const m of t.matchAll(/\/products\/[^"?\s]*?-(\d+)\?|"discountExpireTime":(\d+)/g)) {
+      if (m[1]) last = m[1];
+      else if (last && !map[last]) map[last] = Number(m[2]);
+    }
+    return map;
+  }
+
   function parse(html, limit, exclude) {
     exclude = exclude || /$^/;
+    const ends = flashEnds(html);
+    const now = Date.now();
     const doc = new DOMParser().parseFromString(html, 'text/html');
     return [...doc.querySelectorAll('ul#product-list > li')].map((li) => {
       const a = li.querySelector('a[href*="/products/"]');
@@ -115,9 +130,14 @@
         img,
         itemId: qs?.get('itemId') || '',
         vid: qs?.get('vendorItemId') || '',
+        flashEnd: 0,
       };
-    }).filter((x) => x.id && x.name && x.price > 10 && !exclude.test(x.name)).slice(0, limit);
+    }).map((x) => { if (ends[x.id] > now) x.flashEnd = ends[x.id]; return x; })
+      .filter((x) => x.id && x.name && x.price > 10 && !exclude.test(x.name)).slice(0, limit);
   }
+
+  // 限時特價而且比劃線價便宜夠多（門檻來自試算表「規則」FLASH_MIN_PCT）
+  const flashDeal = (x, minPct) => x.flashEnd > 0 && x.ref > x.price && (x.ref - x.price) / x.ref >= minPct;
 
   // ---------- 掃描（只在酷澎分頁裡執行，同網域請求）----------
   async function searchPage(q, outlet, scan, exclude, limit) {
@@ -133,7 +153,7 @@
       if (status === 403 || status === 429 || /Access Denied/i.test(text)) scan.blocked = true;
       return [];
     }
-    return parse(text, limit || (outlet ? 60 : 15), exclude);
+    return parse(text, limit || 60, exclude);
   }
 
   // ---------- 福利品：讀商品的報價清單，分清楚全新和福利品各多少錢 ----------
@@ -197,9 +217,12 @@
     try { if (kw && kw.exclude) exclude = new RegExp(kw.exclude, 'i'); } catch (e) { /* 用預設 */ }
     const t0 = Date.now();
     const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 4, offerStopped: false };
+    const flashMin = Number(kw && kw.flashMinPct) || 0.5;
     for (const q of normal) {
       if (scan.blocked) break;   // 被擋就停，不重試、不繞過
-      scan.normal[q] = (await searchPage(q, false, scan, exclude)).filter((x) => x.direct);
+      // 一般商品取前 15 張卡；後面的只多收「限時特價、夠便宜」的（同一頁，不多發請求）
+      const all = await searchPage(q, false, scan, exclude);
+      scan.normal[q] = all.filter((x, i) => x.direct && (i < 15 || flashDeal(x, flashMin)));
       await sleep(DELAY_MS);
     }
     for (const q of outletList) {

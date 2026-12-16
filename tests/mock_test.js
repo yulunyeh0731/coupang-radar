@@ -264,6 +264,48 @@ mails.length = 0;
 FAKE = '2027-01-10'; assert.ok(post({ action: 'claim', device: '公司' }).run);
 r = post({ action: 'submit', device: '公司', scan: wscan(1200) });
 assert.strictEqual(r.hits, 1); assert.strictEqual(mails.length, 0, 'email off');
+
+// 限時特價：有倒數、比劃線價便宜 ≥ 50% → 第一天就算好康；不到 50%、倒數已過 → 不算；同價不重複
+sheets['規則'].data.find((x) => x[0] === 'EMAIL')[1] = 1;
+assert.ok(sheets['規則'].data.some((x) => x[0] === 'FLASH_MIN_PCT' && x[1] === 0.5), 'FLASH_MIN_PCT added to 規則');
+// 舊資料列比較短（還沒有 flashEnd 欄）也要能寫回
+sheets.items.data.forEach((row, i) => { if (i > 0) row.length = 22; });
+sheets.items.data[0].length = 22;
+const later = Date.now() + 5 * 3600000;
+const fscan = (extra) => ({ ts: 'x', sec: 1, errors: [], blocked: false, outlet: {}, normal: { 'HARIO 濾杯': [
+  mk(610000000000001, 112, { ref: 324, flashEnd: later, name: '睡蓮肋骨組' }),   // −65% 限時
+  mk(610000000000002, 427, { ref: 475, flashEnd: later }),                      // −10% 限時，不算
+  mk(610000000000003, 100, { ref: 400, flashEnd: Date.now() - 1000 }),          // 倒數已過，不算
+  ...(extra || []),
+] } });
+mails.length = 0;
+FAKE = '2027-01-11'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+kc = post({ action: 'claim', device: '公司', force: true });
+assert.strictEqual(kc.keywords.flashMinPct, 0.5, 'claim returns flashMinPct');
+r = post({ action: 'submit', device: '公司', scan: fscan() });
+assert.strictEqual(r.hits, 1, 'only the −65% flash item: ' + JSON.stringify(r));
+assert.match(mails[0].htmlBody, /限時特價 −65%/);
+assert.strictEqual(sheets.items.data[0].at(-1), 'flashEnd', 'header has flashEnd');
+assert.ok(sheets.items.data.every((row) => row.length === sheets.items.data[0].length), 'all rows same width');
+let fd = ctx.getDashboardData();
+let fi = fd.items.find((x) => x.key === 'normal:610000000000001');
+assert.strictEqual(fd.flashMinPct, 0.5);
+assert.strictEqual(fi.flashEnd, later); assert.strictEqual(fi.ref, 324); assert.strictEqual(fi.hitReason, '限時特價 −65%');
+assert.strictEqual(fd.items.find((x) => x.key === 'normal:610000000000003').flashEnd, 0, 'expired countdown not kept');
+// 隔天同價還在限時 → 不重複通知；限時結束後 flashEnd 清掉
+mails.length = 0;
+FAKE = '2027-01-12'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+r = post({ action: 'submit', device: '公司', scan: fscan() });
+assert.strictEqual(r.hits, 0, 'no repeat at same flash price'); assert.strictEqual(mails.length, 0);
+FAKE = '2027-01-13'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+const ended = fscan(); ended.normal['HARIO 濾杯'][0] = mk(610000000000001, 324, { ref: null, name: '睡蓮肋骨組' });
+r = post({ action: 'submit', device: '公司', scan: ended });
+fi = ctx.getDashboardData().items.find((x) => x.key === 'normal:610000000000001');
+assert.strictEqual(fi.flashEnd, 0, 'flash cleared after sale ends');
+// 舊版腳本（沒有 flashEnd）照常運作
+FAKE = '2027-01-14'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+r = post({ action: 'submit', device: '公司', scan: { ts: 'x', sec: 1, errors: [], blocked: false, outlet: {}, normal: { 'HARIO 濾杯': [mk(610000000000001, 300, { ref: 900 })] } } });
+assert.ok(r.ok); assert.strictEqual(r.hits, 0, 'no flashEnd → no flash hit');
 console.log('items rows:', sheets.items.data.length - 1, '| history rows:', sheets.history.data.length - 1, '| runs:', sheets.runs.data.length - 1);
 console.log('dashboard items:', d.items.length, '| sample:', JSON.stringify(a).slice(0, 200));
 console.log('ALL TESTS PASSED');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.9
+// @version      3.10
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -46,11 +46,13 @@
   const DELAY_MS = 1200;               // 每頁間隔
   const OFFER_DELAY_MS = 1500;         // 福利品報價清單每筆間隔（太密會被酷澎擋）
   const OFFER_MAX = 25;                // 一次掃描最多讀幾件的報價清單
-  const START_HOUR = 7;                // 台北時間幾點以後才自動掃
+  const START_HOUR = 7;                // 台北時間幾點以後才自動掃（早上那輪）
+  const PM_HOUR = 17;                  // 3.10：下午 5 點以後再掃一輪（傍晚那輪）
   const CHECK_EVERY_MS = 30 * 60000;   // 分頁一直開著時，每 30 分鐘檢查一次
   const WARMUP_MS = 5000;              // 酷澎分頁載入後先等幾秒再開始
   const EMPTY_PAGE_BYTES = 50000;     // 搜尋頁小於這個大小又沒有商品清單 → 先重試一次，還是這樣才當成被擋
-  const EMPTY_RETRY_MS = [5000, 10000]; // 空頁重試前隨機等幾毫秒（12/15、12/16 第一個關鍵字都回過空頁，後面正常）
+  const EMPTY_STOP = 3;                // 3.10：連續幾頁空頁才當成被擋（單一頁空白就跳過、繼續）
+  const HOME_WARMUP_MS = 3000;         // 3.10：開始前先讀一次酷澎首頁，再等幾毫秒
   const TAB_TIMEOUT_MS = 15 * 60000;   // 背景分頁最多留 15 分鐘（3.9 加了品牌館，整次約 5 分鐘）
   const BRAND_DELAY_MS = 1500;         // 品牌館每頁間隔
   const BRAND_MAX_PAGES = 20;          // 每個品牌每種排序最多翻幾頁（酷澎品牌館最多給 17 頁）
@@ -63,7 +65,9 @@
   const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Taipei' });
   const hourTPE = () => Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei', hour: 'numeric', hourCycle: 'h23' }));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const due = () => isConfigured() && GM_getValue('doneDate') !== today() && hourTPE() >= START_HOUR;
+  const slot = () => (hourTPE() >= PM_HOUR ? '傍晚' : '早上');
+  const slotKey = () => today() + '|' + slot();
+  const due = () => isConfigured() && GM_getValue('doneSlot') !== slotKey() && hourTPE() >= START_HOUR;
 
   // ---------- Apps Script ----------
   function gas(payload) {
@@ -162,21 +166,26 @@
     };
     // 回 200 但只是一小頁、沒有商品清單：酷澎擋自動請求時會這樣（2026-12-16 實測約 3KB，正常搜尋頁約 700KB）。
     const tinyOf = (g) => g.status === 200 && !g.text.includes('product-list') && g.text.length < EMPTY_PAGE_BYTES;
-    let g = await get();
-    if (tinyOf(g)) {
-      // 第一次空頁先等 5–10 秒同一個關鍵字重試一次；早上第一個關鍵字常這樣，後面就正常。
-      scan.errors.push({ q, outlet, status: g.status, note: 'empty page ' + g.text.length + 'B, retried' });
-      await sleep(EMPTY_RETRY_MS[0] + Math.floor(Math.random() * (EMPTY_RETRY_MS[1] - EMPTY_RETRY_MS[0])));
-      g = await get();
-    }
+    const g = await get();
     const { status, text } = g;
     if (status !== 200 || !text.includes('product-list')) {
-      // 重試後還是空頁才當成被擋：停下、照樣上傳，紀錄寫 blocked，不會卡在 running。
       const tiny = tinyOf(g);
-      scan.errors.push({ q, outlet, status, note: status === 200 ? (tiny ? 'empty page ' + text.length + 'B' : 'no product list') : undefined });
-      if (status === 403 || status === 429 || tiny || /Access Denied/i.test(text)) scan.blocked = true;
+      if (status === 403 || status === 429 || /Access Denied/i.test(text)) {
+        scan.errors.push({ q, outlet, status });
+        scan.blocked = true;
+        return [];
+      }
+      if (tiny) {
+        // 3.10：單一頁空白就記下來、跳過；連續 3 頁都空白才當成被擋（12/15–12/18 每輪第一個請求常回空頁，後面正常）
+        scan.emptyRun = (scan.emptyRun || 0) + 1;
+        scan.errors.push({ q, outlet, status, note: 'empty page ' + text.length + 'B, skipped' });
+        if (scan.emptyRun >= EMPTY_STOP) scan.blocked = true;
+        return [];
+      }
+      scan.errors.push({ q, outlet, status, note: status === 200 ? 'no product list' : undefined });
       return [];
     }
+    scan.emptyRun = 0;
     return parse(text, limit || 60, exclude);
   }
 
@@ -271,6 +280,9 @@
     const t0 = Date.now();
     const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, brand: {}, errors: [], blocked: false, v: 4, offerStopped: false };
     const flashMin = Number(kw && kw.flashMinPct) || 0.5;
+    // 3.10 暖身：先讀一次酷澎首頁（不看內容），等一下再開始搜尋
+    try { await fetch('/', { credentials: 'include' }); } catch (e) { /* 暖身失敗不影響 */ }
+    await sleep(HOME_WARMUP_MS);
     for (const q of normal) {
       if (scan.blocked) break;   // 被擋就停，不重試、不繞過
       // 一般商品取前 15 張卡；後面的只多收「限時特價、夠便宜」的（同一頁，不多發請求）
@@ -316,28 +328,28 @@
     if (!force && Date.now() - GM_getValue('runningSince', 0) < 20 * 60000) return;
     GM_setValue('runningSince', Date.now());
     try {
-      const c = await gas({ action: 'claim', force: !!force });
+      const c = await gas({ action: 'claim', force: !!force, slot: slot() });
       if (!c.ok) { finish('酷澎雷達：連不到 Apps Script（' + (c.error || '未知錯誤') + '）', 'warn'); return; }
-      if (!c.run) { if (c.reason === 'done') GM_setValue('doneDate', today()); GM_setValue('lastResult', { msg: '', at: Date.now() }); return; }
+      if (!c.run) { if (c.reason === 'done') GM_setValue('doneSlot', slotKey()); GM_setValue('lastResult', { msg: '', at: Date.now() }); return; }
       toast('酷澎雷達：掃描中，約 5 分鐘，請先不要關閉這個分頁…');
       await sleep(WARMUP_MS);
       const scan = await scanAll(c.keywords);
       if (scan.empty && !scan.blocked) {
         // 不送出空資料：後端的認領 10 分鐘後失效，稍後可重試；同一天最多試 2 次
-        const k = 'emptyCount_' + today();
+        const k = 'emptyCount_' + slotKey();
         const n = GM_getValue(k, 0) + 1;
         GM_setValue(k, n);
-        if (n >= 2) GM_setValue('doneDate', today());
-        finish('酷澎雷達：這次沒抓到任何商品（酷澎頁面可能改版或暫時異常）' + (n >= 2 ? '，今天先不再試' : '，稍後會再試一次'), 'warn');
+        if (n >= 2) GM_setValue('doneSlot', slotKey());
+        finish('酷澎雷達：這次沒抓到任何商品（酷澎頁面可能改版或暫時異常）' + (n >= 2 ? '，這輪先不再試' : '，稍後會再試一次'), 'warn');
         return;
       }
       const r = await gas({ action: 'submit', scan });
       if (!r.ok) { finish('酷澎雷達：上傳失敗（' + (r.error || '未知錯誤') + '）', 'warn'); return; }
-      GM_setValue('doneDate', today());
-      if (scan.blocked) finish('酷澎雷達：今天被酷澎擋下，已停止，明天再試', 'warn');
+      GM_setValue('doneSlot', slotKey());
+      if (scan.blocked) finish('酷澎雷達：這輪被酷澎擋下，已停止，下一輪再試', 'warn');
       else if (r.firstRun) finish(`酷澎雷達：首次掃描完成，記錄 ${r.normal} 件商品、${r.outlet} 筆福利品，開始累積價格歷史`);
       else if (r.hits > 0) finish(`酷澎雷達：發現 ${r.hits} 件好康，點這裡看儀表板`, 'hit');
-      else finish(force ? `酷澎雷達：掃描完成（${r.normal} 件＋福利品 ${r.outlet} 筆＋追蹤 ${r.watch || 0} 件，其中品牌館 ${r.brand || 0} 件），今天沒有新好康` : '');
+      else finish(force ? `酷澎雷達：掃描完成（${r.normal} 件＋福利品 ${r.outlet} 筆＋追蹤 ${r.watch || 0} 件，其中品牌館 ${r.brand || 0} 件），這輪沒有新好康` : '');
     } catch (e) {
       finish('酷澎雷達：掃描時出錯（' + (e && e.message || e) + '），稍後會再試', 'warn');
     } finally {
@@ -390,7 +402,7 @@
     const ok = c.ok || c.error === 'unknown action';
     toast(ok ? `酷澎雷達：設定完成（${device()}），連線正常` : '酷澎雷達：連線失敗（' + (c.error || '未知錯誤') + '）', ok ? '' : 'warn');
   });
-  GM_registerMenuCommand('酷澎雷達：立即掃描（今天已掃也重跑）', () => (isCoupang ? runHere(true) : launch(true)));
+  GM_registerMenuCommand('酷澎雷達：立即掃描（這輪已掃也重跑）', () => (isCoupang ? runHere(true) : launch(true)));
   GM_registerMenuCommand('酷澎雷達：打開儀表板', () => GM_openInTab(DASHBOARD, { active: true }));
 
   // ---------- 自動執行 ----------

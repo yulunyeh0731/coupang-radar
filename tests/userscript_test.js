@@ -7,7 +7,7 @@ const pick = (start, end) => { const i = src.indexOf(start); const j = src.index
 const version = (src.match(/@version\s+(\S+)/) || [])[1];
 const code = [
   src.match(/  const EMPTY_PAGE_BYTES = .*\n/)[0],
-  src.match(/  const EMPTY_RETRY_MS = .*\n/)[0],
+  src.match(/  const EMPTY_STOP = .*\n/)[0],
   pick('  async function searchPage', '  // ---------- 福利品'),
   'return searchPage;',
 ].join('\n');
@@ -19,21 +19,22 @@ const searchPage = new Function('fetch', 'parse', 'sleep', code)(fakeFetch, pars
 const run = async (status, body) => { next = { status, body }; queue = []; calls = 0; slept = 0; const scan = { errors: [], blocked: false }; const r = await searchPage('濾杯', false, scan, null); return { r, scan }; };
 
 (async () => {
-  assert.strictEqual(version, '3.9');
+  assert.strictEqual(version, '3.10');
   // 正常搜尋頁：有商品清單，不算被擋
   let t = await run(200, '<ul id="product-list">' + 'x'.repeat(700000) + '</ul>');
   assert.strictEqual(t.r.length, 1); assert.strictEqual(t.scan.blocked, false); assert.strictEqual(t.scan.errors.length, 0);
-  // 12/16 實測：200 但只有約 3KB、沒有商品清單，重試後還是一樣 → 被擋
-  t = await run(200, '<html>' + 'x'.repeat(3080) + '</html>');
-  assert.strictEqual(t.r.length, 0); assert.strictEqual(t.scan.blocked, true);
-  assert.strictEqual(calls, 2, 'retried once'); assert.ok(slept >= 5000 && slept < 10000, 'waited 5-10s before retry');
-  assert.ok(/retried/.test(t.scan.errors[0].note), 'first note says retried');
-  assert.ok(/^empty page \d+B$/.test(t.scan.errors[1].note), 'second note says empty page');
-  // 12/15、12/16 早上：第一次空頁，重試就正常 → 繼續掃，不算被擋
-  next = null; queue = [{ status: 200, body: '<html>' + 'x'.repeat(3080) + '</html>' }, { status: 200, body: '<ul id="product-list">' + 'x'.repeat(700000) + '</ul>' }];
-  calls = 0; { const sc = { errors: [], blocked: false }; const r = await searchPage('HARIO 濾杯', false, sc, null);
-    assert.strictEqual(r.length, 1); assert.strictEqual(sc.blocked, false); assert.strictEqual(calls, 2);
-    assert.strictEqual(sc.errors.length, 1); assert.ok(/retried/.test(sc.errors[0].note)); }
+  // 3.10：單一頁空白 → 記下來、跳過、不重試，不算被擋
+  const EMPTY = { status: 200, body: '<html>' + 'x'.repeat(3080) + '</html>' };
+  const OK = { status: 200, body: '<ul id="product-list">' + 'x'.repeat(700000) + '</ul>' };
+  t = await run(200, EMPTY.body);
+  assert.strictEqual(t.r.length, 0); assert.strictEqual(t.scan.blocked, false); assert.strictEqual(calls, 1, 'no retry');
+  assert.ok(/skipped/.test(t.scan.errors[0].note));
+  // 空、正常、空、空 → 連續計數被正常頁歸零，不算被擋；再一頁空（連 3 頁）才算被擋
+  { const sc = { errors: [], blocked: false }; next = null;
+    for (const p of [EMPTY, OK, EMPTY, EMPTY]) { queue = [p]; await searchPage('k', false, sc, null); }
+    assert.strictEqual(sc.blocked, false, 'reset by a good page');
+    queue = [EMPTY]; await searchPage('k', false, sc, null);
+    assert.strictEqual(sc.blocked, true, '3 empty in a row → blocked'); }
   // 大頁面但沒有商品清單（例如查無結果）→ 記錯誤、不算被擋，也不重試
   t = await run(200, '<html>' + 'x'.repeat(400000) + '</html>');
   assert.strictEqual(t.scan.blocked, false); assert.strictEqual(t.scan.errors[0].note, 'no product list'); assert.strictEqual(calls, 1);

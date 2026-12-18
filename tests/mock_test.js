@@ -16,6 +16,7 @@ const toCell = (v) => {
 class Sheet {
   constructor(name) { this.name = name; this.data = []; this.maxRows = 1000; }
   getLastRow() { return this.data.length; }
+  getLastColumn() { return this.data.reduce((m, r) => Math.max(m, r.length), 0); }
   getMaxRows() { return this.maxRows; }
   insertRowsAfter(after, n) { this.maxRows += n; }
   setFrozenRows() {}
@@ -104,6 +105,9 @@ vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), ctx, { filename: 'Code
 
 let FAKE = '2026-12-14';
 vm.runInContext('today_ = () => __FAKE()', Object.assign(ctx, { __FAKE: () => FAKE }));
+// 3.10：哪一輪由測試指定（不看真實時間），舊資料沒有 slot 欄時也用這個
+let SLOT = '早上';
+vm.runInContext('slotOfTime_ = () => __SLOT()', Object.assign(ctx, { __SLOT: () => SLOT }));
 
 const post = (body) => JSON.parse(ctx.doPost({ postData: { contents: JSON.stringify({ secret: props.SECRET, ...body }) } }).s);
 
@@ -354,6 +358,41 @@ assert.strictEqual(mi.typPrice, 362, 'median of filled days (3 days at 362, 1 at
 // 同一天重掃同價不會多寫
 r = post({ action: 'submit', device: '公司', scan: bscan(905) });
 assert.strictEqual(hcount('normal:720000000000001'), 2);
+// ---------- 3.10：一天兩輪、哪台先認領就由哪台掃 ----------
+FAKE = '2027-02-01'; SLOT = '早上';
+assert.ok(post({ action: 'claim', device: '公司' }).run, 'morning claim');
+assert.strictEqual(sheets.runs.data[0].length, 11, 'runs header gets slot column');
+assert.strictEqual(sheets.runs.data[0][10], 'slot');
+assert.strictEqual(post({ action: 'claim', device: '家裡' }).reason, 'running', 'home skips while office scans');
+assert.ok(post({ action: 'submit', device: '公司', scan: scanFor(base, []) }).ok);
+assert.strictEqual(sheets.runs.data.at(-1)[10], '早上'); assert.strictEqual(sheets.runs.data.at(-1)[1], 'done');
+assert.strictEqual(post({ action: 'claim', device: '家裡' }).reason, 'done', 'morning done for both devices');
+SLOT = '傍晚';
+let pc = post({ action: 'claim', device: '家裡' });
+assert.ok(pc.run && pc.slot === '傍晚', 'evening slot runs after morning done');
+assert.strictEqual(post({ action: 'claim', device: '公司' }).reason, 'running');
+assert.ok(post({ action: 'submit', device: '家裡', scan: scanFor(base, []) }).ok);
+assert.strictEqual(sheets.runs.data.at(-1)[10], '傍晚');
+assert.strictEqual(post({ action: 'claim', device: '公司' }).reason, 'done', 'evening done');
+
+// 漏掃提醒：那輪沒有 done 才寄，同一輪只寄一次；MISSED_ALERT=0 不寄
+const H8 = (h) => { ctx.__HOUR = h; };
+vm.runInContext('(() => { const f = Utilities.formatDate; Utilities.formatDate = (d, tz, fmt) => fmt === "H" && globalThis.__HOUR != null ? String(globalThis.__HOUR) : f(d, tz, fmt); })()', ctx);
+mails.length = 0;
+H8(8); ctx.checkMissed(); assert.strictEqual(mails.length, 0, 'morning done → no mail');
+H8(18); ctx.checkMissed(); assert.strictEqual(mails.length, 0, 'evening done → no mail');
+FAKE = '2027-02-02';
+H8(8); ctx.checkMissed();
+assert.strictEqual(mails.length, 1); assert.ok(/早上的掃描沒有完成/.test(mails[0].subject)); assert.ok(/完全沒有開始/.test(mails[0].body));
+ctx.checkMissed(); assert.strictEqual(mails.length, 1, 'only once per slot');
+SLOT = '傍晚'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+H8(18); ctx.checkMissed();
+assert.strictEqual(mails.length, 2); assert.ok(/傍晚/.test(mails[1].subject)); assert.ok(/沒有跑完/.test(mails[1].body));
+const ruleRows = sheets['規則'].data; const ma = ruleRows.findIndex((r) => r[0] === 'MISSED_ALERT');
+assert.ok(ma > 0, 'MISSED_ALERT in 規則'); ruleRows[ma][1] = 0;
+FAKE = '2027-02-03'; H8(8); ctx.checkMissed(); assert.strictEqual(mails.length, 2, 'MISSED_ALERT 0 → no mail');
+ruleRows[ma][1] = 1; ctx.__HOUR = null; SLOT = '早上';
+
 console.log('items rows:', sheets.items.data.length - 1, '| history rows:', sheets.history.data.length - 1, '| runs:', sheets.runs.data.length - 1);
 console.log('dashboard items:', d.items.length, '| sample:', JSON.stringify(a).slice(0, 200));
 console.log('ALL TESTS PASSED');

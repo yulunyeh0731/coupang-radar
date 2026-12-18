@@ -27,6 +27,7 @@ const RULES = {
   OUTLET_MIN_PCT: 0.15,   // 福利品比全新便宜至少 15%…
   OUTLET_MIN_SAVE: 1500,  // …或至少省 NT$1,500，才通知
   EMAIL: 0,               // 1 = 有好康時寄 Gmail，0 = 不寄（只在儀表板看）
+  MISSED_ALERT: 1,        // 1 = 早上 8 點、傍晚 6 點檢查那輪有沒有掃完，沒有就寄信；0 = 不寄
   CLAIM_MINUTES: 20,      // 掃描認領逾時（分頁被關掉時，20 分鐘後可由別台重跑；3.9 加品牌館後整次約 5 分鐘）
   HISTORY_MAX_ROWS: 150000,
   FLASH_MIN_PCT: 0.5,     // 限時特價（搜尋結果上有倒數計時）比劃線價便宜至少 50%，不用等 7 天就列出
@@ -38,7 +39,7 @@ const H = {
     'lastPrice', 'minPrice', 'maxPrice', 'newPrice', 'ref', 'grade', 'hitDate', 'hitReason', 'notifiedPrice', 'img',
     'newState', 'seenAt', 'flashEnd'],
   history: ['date', 'key', 'price', 'newPrice', 'ref'],
-  runs: ['date', 'status', 'startedAt', 'finishedAt', 'device', 'sec', 'normal', 'outlet', 'hits', 'errors'],
+  runs: ['date', 'status', 'startedAt', 'finishedAt', 'device', 'sec', 'normal', 'outlet', 'hits', 'errors', 'slot'],
 };
 const C = H.items.reduce((o, h, i) => { o[h] = i; return o; }, {});
 
@@ -92,29 +93,71 @@ function doPost(e) {
 
 // ---------------- 認領：兩台電腦一天只跑一次 ----------------
 
+const PM_HOUR = 17;   // 3.10：17 點以後算「傍晚」那輪，之前算「早上」那輪
+function slotOfTime_(t) {
+  const d = isDate_(t) ? t : new Date(t);
+  if (isNaN(d)) return '早上';
+  return Number(Utilities.formatDate(d, TZ, 'H')) >= PM_HOUR ? '傍晚' : '早上';
+}
+// runs 某一列屬於哪一輪：有 slot 欄就用，舊資料（3.9 以前）照開始時間算
+function slotOfRow_(r) { return String(r[10] || '') || slotOfTime_(r[2]); }
+
 function claim_(device, force) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
     const sh = getSheet_('runs');
+    ensureRunsHeader_(sh);
     const date = today_();
     const now = new Date();
+    const slot = slotOfTime_(now);
     if (!force) {
+      // 同一天同一輪只掃一次：哪台電腦先認領就由它掃，另一台跳過（公司、家裡都裝也不會重複）
       const rows = sh.getDataRange().getValues().slice(1);
       for (const r of rows) {
-        if (fmtDate_(r[0]) !== date) continue;
-        if (r[1] === 'done' || r[1] === 'blocked') return { ok: true, run: false, reason: 'done' };
+        if (fmtDate_(r[0]) !== date || slotOfRow_(r) !== slot) continue;
+        if (r[1] === 'done' || r[1] === 'blocked') return { ok: true, run: false, reason: 'done', slot };
         if (r[1] === 'running' && now - new Date(r[2]) < RULES.CLAIM_MINUTES * 60000) {
-          return { ok: true, run: false, reason: 'running' };
+          return { ok: true, run: false, reason: 'running', slot };
         }
       }
     }
-    appendRows_(sh, [[date, 'running', now.toISOString(), '', device || '', '', '', '', '', '']]);
-    return { ok: true, run: true };
+    appendRows_(sh, [[date, 'running', now.toISOString(), '', device || '', '', '', '', '', '', slot]]);
+    return { ok: true, run: true, slot };
   } finally {
     lock.releaseLock();
   }
 }
+
+function ensureRunsHeader_(sh) {
+  if (sh.getLastColumn() < H.runs.length) sh.getRange(1, 1, 1, H.runs.length).setValues([H.runs]).setFontWeight('bold');
+}
+
+// ---------------- 漏掃提醒（3.10）----------------
+// 在 Apps Script「觸發條件」設兩個每天的時間觸發：上午 8–9 點、下午 6–7 點，都執行 checkMissed。
+// 檢查剛過去那一輪（早上／傍晚）今天有沒有掃完；沒有就寄一封信。同一輪只寄一次。
+function checkMissed() {
+  if (!Number(loadRulesOnly_().MISSED_ALERT)) return;
+  const now = new Date();
+  const date = today_();
+  const slot = Number(Utilities.formatDate(now, TZ, 'H')) >= 18 ? '傍晚' : '早上';
+  const props = PropertiesService.getScriptProperties();
+  const key = 'missedAlert_' + date + '_' + slot;
+  if (props.getProperty(key)) return;
+  const rows = getSheet_('runs').getDataRange().getValues().slice(1).filter((r) => fmtDate_(r[0]) === date && slotOfRow_(r) === slot);
+  if (rows.some((r) => r[1] === 'done')) return;
+  const blocked = rows.find((r) => r[1] === 'blocked');
+  const running = rows.find((r) => r[1] === 'running');
+  const why = blocked ? '這輪被酷澎擋下（' + (blocked[4] || '') + '）' :
+    running ? '這輪開始了但沒有跑完（' + (running[4] || '') + '，可能分頁被關掉或電腦睡著）' :
+    '這輪完全沒有開始（裝了腳本的電腦可能沒開、睡著，或 Chrome 沒開）';
+  MailApp.sendEmail(me_(), '酷澎雷達：今天' + slot + '的掃描沒有完成',
+    why + '。\n\n要補掃：在裝了腳本的電腦打開 https://www.tw.coupang.com/#coupang-radar-force\n' +
+    '不想收這封信：試算表「規則」分頁的 MISSED_ALERT 改成 0。\n\n儀表板：' + DASHBOARD_URL);
+  props.setProperty(key, '1');
+}
+
+function loadRulesOnly_() { try { loadConfig_(); } catch (e) { /* 用預設 */ } return RULES; }
 
 // ---------------- 收掃描結果 ----------------
 
@@ -281,7 +324,8 @@ function submit_(scan, device) {
       }
     }
     const runVals = [date, status, runRow > 0 ? runRows[runRow - 1][2] : '', new Date().toISOString(), device || '',
-      scan.sec || '', nNormal + nWatch, nOutlet, hits.length, (scan.errors || []).length ? JSON.stringify(scan.errors) : ''];
+      scan.sec || '', nNormal + nWatch, nOutlet, hits.length, (scan.errors || []).length ? JSON.stringify(scan.errors) : '',
+      runRow > 0 ? (runRows[runRow - 1][10] || slotOfTime_(runRows[runRow - 1][2])) : slotOfTime_(new Date())];
     if (runRow > 0) runsSh.getRange(runRow, 1, 1, runVals.length).setValues([runVals]);
     else appendRows_(runsSh, [runVals]);
 
@@ -580,6 +624,7 @@ const RULE_NOTES = {
   FLASH_MIN_PCT: '限時特價（有倒數計時）比劃線價便宜至少這個比例，就立刻列出（0.5 = 5 折以下）',
   BRAND_SALE_PCT: '品牌館商品比劃線價便宜至少這個比例，就立刻列出（0.5 = 5 折以下；品牌館看不出是不是限時）',
   EMAIL: '有好康時寄 Gmail 通知：1 = 寄，0 = 不寄（只在儀表板看）',
+  MISSED_ALERT: '早上 8 點、傍晚 6 點那輪沒掃完就寄信提醒：1 = 寄，0 = 不寄（跟好康通知分開）',
   EXCLUDE: '商品名含這些字就不記錄，用 | 分隔',
 };
 

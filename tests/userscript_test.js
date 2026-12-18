@@ -19,7 +19,7 @@ const searchPage = new Function('fetch', 'parse', 'sleep', code)(fakeFetch, pars
 const run = async (status, body) => { next = { status, body }; queue = []; calls = 0; slept = 0; const scan = { errors: [], blocked: false }; const r = await searchPage('濾杯', false, scan, null); return { r, scan }; };
 
 (async () => {
-  assert.strictEqual(version, '3.8');
+  assert.strictEqual(version, '3.9');
   // 正常搜尋頁：有商品清單，不算被擋
   let t = await run(200, '<ul id="product-list">' + 'x'.repeat(700000) + '</ul>');
   assert.strictEqual(t.r.length, 1); assert.strictEqual(t.scan.blocked, false); assert.strictEqual(t.scan.errors.length, 0);
@@ -44,5 +44,43 @@ const run = async (status, body) => { next = { status, body }; queue = []; calls
   const se = new Function('fetch', 'parse', 'sleep', code)(async () => { throw new Error('net'); }, parse, sleep);
   const scan = { errors: [], blocked: false }; await se('x', false, scan, null);
   assert.strictEqual(scan.blocked, false); assert.strictEqual(scan.errors[0].status, 'error');
+  // ---------- 3.9 品牌館翻頁 ----------
+  const bcode = [
+    src.match(/  const BRAND_DELAY_MS = .*\n/)[0],
+    src.match(/  const BRAND_MAX_PAGES = .*\n/)[0],
+    src.match(/  const BRAND_PAGE_SIZE = .*\n/)[0],
+    pick('  async function brandShop', '  async function scanAll'),
+    'return brandShop;',
+  ].join('\n');
+  const mkPage = (ids) => { const a = ids.map((id) => ({ id: String(id) })); a.raw = ids.length; return a; };
+  const range = (a, n) => Array.from({ length: n }, (_, i) => a + i);
+  let pages, urls;
+  const fakeSearch = async (q, outlet, scan, ex, limit, url) => { urls.push(url); const p = pages.shift(); if (p === 'block') { scan.blocked = true; return []; } return p || mkPage([]); };
+  const brandShop = new Function('searchPage', 'sleep', bcode)(fakeSearch, async () => {});
+  // HARIO：價格低翻 3 頁（60、60、26），價格高翻 2 頁（60、0），兩種排序重疊的只算一次
+  pages = [mkPage(range(1, 60)), mkPage(range(61, 60)), mkPage(range(121, 26)), mkPage(range(100, 60)), mkPage([])]; urls = [];
+  let sc = { errors: [], blocked: false };
+  let out = await brandShop({ name: 'HARIO 好璃奧', mode: 'brandshop', sorts: ['salePriceAsc', 'salePriceDesc'] }, sc, null);
+  assert.strictEqual(urls.length, 5, 'stop each sort at a short page');
+  assert.strictEqual(urls[0], '/np/products/brand-shop?brandName=HARIO%20%E5%A5%BD%E7%92%83%E5%A5%A7&page=1&sorter=salePriceAsc');
+  assert.strictEqual(urls[3], '/np/products/brand-shop?brandName=HARIO%20%E5%A5%BD%E7%92%83%E5%A5%A7&page=1&sorter=salePriceDesc');
+  assert.strictEqual(out.length, 159, 'deduped across sorts');
+  // KINTO：預設排序，網址不帶 sorter
+  pages = [mkPage(range(1, 60)), mkPage(range(61, 5))]; urls = [];
+  out = await brandShop({ name: 'KINTO', mode: 'brandshop', sorts: [''] }, { errors: [], blocked: false }, null);
+  assert.strictEqual(urls[1], '/np/products/brand-shop?brandName=KINTO&page=2'); assert.strictEqual(out.length, 65);
+  // 搜尋方式：每種排序只讀一頁
+  pages = [mkPage(range(1, 60))]; urls = [];
+  out = await brandShop({ name: 'Kalita', mode: 'search', sorts: ['salePriceAsc'] }, { errors: [], blocked: false }, null);
+  assert.deepStrictEqual(urls, ['/search?q=Kalita&channel=user&sorter=salePriceAsc']); assert.strictEqual(out.length, 60);
+  // 品牌名不對（沒有商品清單 → 0 張卡）：讀一頁就停
+  pages = [mkPage([])]; urls = [];
+  out = await brandShop({ name: 'HARIO', mode: 'brandshop', sorts: [''] }, { errors: [], blocked: false }, null);
+  assert.strictEqual(urls.length, 1); assert.strictEqual(out.length, 0);
+  // 中途被擋：馬上停，第二種排序也不讀
+  pages = [mkPage(range(1, 60)), 'block', mkPage(range(1, 60))]; urls = [];
+  sc = { errors: [], blocked: false };
+  out = await brandShop({ name: 'HARIO 好璃奧', mode: 'brandshop', sorts: ['salePriceAsc', 'salePriceDesc'] }, sc, null);
+  assert.strictEqual(urls.length, 2); assert.strictEqual(sc.blocked, true); assert.strictEqual(out.length, 60);
   console.log('USERSCRIPT TESTS PASSED');
 })().catch((e) => { console.error(e); process.exit(1); });

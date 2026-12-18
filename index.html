@@ -154,19 +154,22 @@ const money = (n) => '$' + Number(n || 0).toLocaleString('en-US');
 const daysAgo = (d) => d ? Math.round((Date.parse(D.today) - Date.parse(d)) / 86400000) : 9999;
 
 // ---------- 判斷 ----------
-const recentHit = (x) => !!x.hitDate && daysAgo(x.hitDate) <= 3 && !/^限時特價/.test(x.hitReason); // 限時特價只在倒數還沒結束時列出（看 flashOn）
+const recentHit = (x) => !!x.hitDate && daysAgo(x.hitDate) <= 3 && !/^(限時特價|品牌館特價)/.test(x.hitReason); // 限時特價只在倒數還沒結束時列出（看 flashOn）；品牌館特價只在今天還是這個價時列出（看 saleOn）
 const typ = (x) => x.typPrice || x.maxPrice;
 const histLow = (x) => x.kind !== 'outlet' && x.days >= D.minDays && x.lastPrice <= x.minPrice && x.lastPrice < typ(x);
 // 限時特價：搜尋結果上有倒數、比劃線價便宜夠多（門檻在試算表「規則」FLASH_MIN_PCT），倒數結束就不算
 const fpct = (x) => x.ref > x.lastPrice ? (x.ref - x.lastPrice) / x.ref : 0;
 const flashOn = (x) => x.kind !== 'outlet' && !x.stale && x.flashEnd > Date.now() && fpct(x) >= (D.flashMinPct || 0.5);
+// 品牌館特價：品牌館卡片沒有倒數，最近一次掃描比劃線價便宜夠多就算（門檻在「規則」BRAND_SALE_PCT）
+const saleOn = (x) => !flashOn(x) && /^品牌館特價/.test(x.hitReason) && !x.stale && daysAgo(x.hitDate) <= 1 && fpct(x) >= (D.brandSalePct || 0.5);
+const refDeal = (x) => flashOn(x) || saleOn(x);
 const okNew = (x) => x.kind === 'outlet' && x.newPrice && x.newState !== 'none' && x.newState !== 'cheaper';
-const save = (x) => flashOn(x) ? x.ref - x.lastPrice : x.kind === 'outlet' ? (okNew(x) ? Math.max(0, x.newPrice - x.lastPrice) : 0) : (histLow(x) || recentHit(x)) && typ(x) > x.lastPrice ? typ(x) - x.lastPrice : 0;
-const base = (x) => flashOn(x) ? x.ref : x.kind === 'outlet' ? x.newPrice : typ(x);
+const save = (x) => refDeal(x) ? x.ref - x.lastPrice : x.kind === 'outlet' ? (okNew(x) ? Math.max(0, x.newPrice - x.lastPrice) : 0) : (histLow(x) || recentHit(x)) && typ(x) > x.lastPrice ? typ(x) - x.lastPrice : 0;
+const base = (x) => refDeal(x) ? x.ref : x.kind === 'outlet' ? x.newPrice : typ(x);
 const pct = (x) => base(x) ? save(x) / base(x) : 0;
 const outletWorth = (x) => okNew(x) && (pct(x) >= D.outletMinPct || save(x) >= D.outletMinSave);
-const worth = (x) => !x.stale && (flashOn(x) || recentHit(x) || histLow(x) || outletWorth(x));
-const score = (x) => (flashOn(x) ? 2e7 : 0) + (recentHit(x) ? 1e7 : 0) + save(x) + pct(x) * 1000;
+const worth = (x) => !x.stale && (refDeal(x) || recentHit(x) || histLow(x) || outletWorth(x));
+const score = (x) => (refDeal(x) ? 2e7 : 0) + (recentHit(x) ? 1e7 : 0) + save(x) + pct(x) * 1000;
 const items = () => D.items.filter((x) => x.kind !== 'watch');
 const deals = () => items().filter(worth).sort((a, b) => score(b) - score(a));
 
@@ -180,6 +183,7 @@ function spark(v) {
 
 function tag(x) {
   if (flashOn(x)) return `<span class="tag">限時 −${Math.round(fpct(x) * 100)}%</span>`;
+  if (saleOn(x)) return `<span class="tag">特價 −${Math.round(fpct(x) * 100)}%</span>`;
   if (recentHit(x) && /目標價/.test(x.hitReason)) return `<span class="tag">到目標價</span>`;
   if (worth(x) && save(x) > 0) return `<span class="tag">省${money(save(x))}｜−${Math.round(pct(x) * 100)}%</span>`;
   if (histLow(x)) return `<span class="tag gold">歷史低價</span>`;
@@ -196,6 +200,7 @@ function endsAt(t) {
 function meta(x) {
   if (x.stale) return '<b class="warn-t">這次掃描沒看到</b>・可能已售完，價格是 ' + esc(x.lastSeen) + ' 的';
   if (flashOn(x)) return '限時特價・' + endsAt(x.flashEnd) + ' 結束';
+  if (saleOn(x)) return '品牌館特價・劃線價 ' + money(x.ref) + '，看不出何時結束';
   if (recentHit(x)) return esc(x.hitReason);
   if (x.kind === 'outlet') {
     const g = esc((x.grade || '福利品').replace(/福利品\s*–\s*/, ''));
@@ -212,7 +217,7 @@ const ph = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7l9-4 9 4-9 
 const thumb = (x) => `<div class="th">${x && x.img && !/\/badges?\//.test(x.img) ? `<img src="${esc(x.img)}" alt="" loading="lazy" onerror="this.parentNode.innerHTML=ph">` : ph}</div>`;
 
 function row(x) {
-  const was = flashOn(x) ? money(x.ref) : okNew(x) ? money(x.newPrice) : (worth(x) && typ(x) > x.lastPrice ? money(typ(x)) : '');
+  const was = refDeal(x) ? money(x.ref) : okNew(x) ? money(x.newPrice) : (worth(x) && typ(x) > x.lastPrice ? money(typ(x)) : '');
   return `<a class="item${worth(x) ? ' deal' : ''}${x.newState === 'cheaper' || x.stale ? ' dim' : ''}" href="${esc(x.url)}" target="_blank" rel="noopener">
     ${thumb(x)}<div class="l"><div class="nm">${esc(x.name)}</div><div class="mt"><span>${meta(x)}</span>${spark(x.spark)}</div></div>
     <div class="r"><span class="p num">${money(x.lastPrice)}</span>${was ? `<span class="was num">${was}</span>` : ''}${tag(x)}</div></a>`;

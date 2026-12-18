@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         酷澎撿便宜雷達
 // @namespace    lun.coupang-radar
-// @version      3.8
+// @version      3.9
 // @description  每天早上 7 點後自動掃描酷澎一次（唯讀、不登入、不購買），結果送到 Google Sheets
 // @match        *://*/*
 // @noframes
@@ -22,6 +22,7 @@
  *   該掃描時，在背景開一個酷澎分頁，讓酷澎頁面正常載入（通過它自己的驗證），
  *   再在那個分頁裡用同網域請求掃描 26 組關鍵字，結果送到 Apps Script，完成後自動關閉分頁。
  *   v1 從其他網站跨站請求酷澎，驗證 cookie 過期後會拿到空頁面，所以改成這樣。
+ *   3.9 起關鍵字掃完後，再把試算表「品牌館」分頁啟用的品牌整館翻一遍（一頁 60 件，翻到不滿 60 為止）。
  */
 (function () {
   'use strict';
@@ -50,7 +51,10 @@
   const WARMUP_MS = 5000;              // 酷澎分頁載入後先等幾秒再開始
   const EMPTY_PAGE_BYTES = 50000;     // 搜尋頁小於這個大小又沒有商品清單 → 先重試一次，還是這樣才當成被擋
   const EMPTY_RETRY_MS = [5000, 10000]; // 空頁重試前隨機等幾毫秒（12/15、12/16 第一個關鍵字都回過空頁，後面正常）
-  const TAB_TIMEOUT_MS = 5 * 60000;    // 背景分頁最多留 5 分鐘
+  const TAB_TIMEOUT_MS = 15 * 60000;   // 背景分頁最多留 15 分鐘（3.9 加了品牌館，整次約 5 分鐘）
+  const BRAND_DELAY_MS = 1500;         // 品牌館每頁間隔
+  const BRAND_MAX_PAGES = 20;          // 每個品牌每種排序最多翻幾頁（酷澎品牌館最多給 17 頁）
+  const BRAND_PAGE_SIZE = 60;          // 品牌館一頁 60 件，少於這個數就是最後一頁
 
   const isCoupang = location.hostname === 'www.tw.coupang.com';
   const secret = () => GM_getValue('secret', '');
@@ -69,7 +73,7 @@
         url: CONFIG.GAS_URL,
         data: JSON.stringify({ ...payload, secret: secret(), device: device() }),
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        timeout: 60000,
+        timeout: 180000,   // 3.9 起商品約 2,000 件，後端寫試算表要比較久
         onload: (r) => { try { resolve(JSON.parse(r.responseText)); } catch (e) { resolve({ ok: false, error: 'Apps Script 回應異常（HTTP ' + r.status + '）' }); } },
         onerror: () => resolve({ ok: false, error: '網路錯誤' }),
         ontimeout: () => resolve({ ok: false, error: '逾時' }),
@@ -100,7 +104,8 @@
     const ends = flashEnds(html);
     const now = Date.now();
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    return [...doc.querySelectorAll('ul#product-list > li')].map((li) => {
+    const cards = [...doc.querySelectorAll('ul#product-list > li')];
+    const res = cards.map((li) => {
       const a = li.querySelector('a[href*="/products/"]');
       const href = a?.getAttribute('href') || '';
       const path = href.split('?')[0];
@@ -136,14 +141,16 @@
       };
     }).map((x) => { if (ends[x.id] > now) x.flashEnd = ends[x.id]; return x; })
       .filter((x) => x.id && x.name && x.price > 10 && !exclude.test(x.name)).slice(0, limit);
+    res.raw = cards.length;   // 頁面上原本有幾張卡（品牌館用來判斷是不是最後一頁）
+    return res;
   }
 
   // 限時特價而且比劃線價便宜夠多（門檻來自試算表「規則」FLASH_MIN_PCT）
   const flashDeal = (x, minPct) => x.flashEnd > 0 && x.ref > x.price && (x.ref - x.price) / x.ref >= minPct;
 
   // ---------- 掃描（只在酷澎分頁裡執行，同網域請求）----------
-  async function searchPage(q, outlet, scan, exclude, limit) {
-    const url = '/search?q=' + encodeURIComponent(q) + '&channel=user' + (outlet ? '&offerCondition=PACKAGE_DAMAGED%2CRETURN' : '');
+  async function searchPage(q, outlet, scan, exclude, limit, urlOverride) {
+    const url = urlOverride || ('/search?q=' + encodeURIComponent(q) + '&channel=user' + (outlet ? '&offerCondition=PACKAGE_DAMAGED%2CRETURN' : ''));
     const get = async () => {
       let status = 'error', text = '';
       try {
@@ -227,13 +234,42 @@
     }
   }
 
+  // 品牌館：/np/products/brand-shop?brandName=完整品牌名&page=N&sorter=排序（2026-12-18 實測：KINTO 12 頁，第 13 頁 0 件；
+  // HARIO 最多給 17 頁，所以用價格低、價格高各翻一次）。沒有品牌館的品牌改用搜尋（sorter=salePriceAsc 只取一頁約 60 件）。
+  // 品牌名打錯時回 200、約 200KB、沒有商品清單：記一筆錯誤、跳過這個品牌，不算被擋
+  async function brandShop(b, scan, exclude) {
+    const out = [];
+    const seen = {};
+    const add = (list) => list.forEach((x) => { if (!seen[x.id]) { seen[x.id] = true; out.push(x); } });
+    const sorts = b.sorts && b.sorts.length ? b.sorts : [''];
+    for (const sorter of sorts) {
+      if (b.mode === 'search') {
+        if (scan.blocked) break;
+        const url = '/search?q=' + encodeURIComponent(b.name) + '&channel=user' + (sorter ? '&sorter=' + sorter : '');
+        add(await searchPage('品牌:' + b.name, false, scan, exclude, 1000, url));
+        await sleep(BRAND_DELAY_MS);
+        continue;
+      }
+      for (let page = 1; page <= BRAND_MAX_PAGES && !scan.blocked; page++) {
+        const url = '/np/products/brand-shop?brandName=' + encodeURIComponent(b.name) + '&page=' + page + (sorter ? '&sorter=' + sorter : '');
+        const before = scan.errors.length;
+        const list = await searchPage('品牌:' + b.name, false, scan, exclude, 1000, url);
+        for (let i = before; i < scan.errors.length; i++) { scan.errors[i].page = page; if (sorter) scan.errors[i].sorter = sorter; }
+        add(list);
+        await sleep(BRAND_DELAY_MS);
+        if (!(list.raw >= BRAND_PAGE_SIZE)) break;   // 不滿 60 張卡就是最後一頁（或品牌名不對）
+      }
+    }
+    return out;
+  }
+
   async function scanAll(kw) {
     const normal = kw && kw.normal && kw.normal.length ? kw.normal : NORMAL;
     const outletList = kw && kw.outlet ? kw.outlet : OUTLET;
     let exclude = EXCLUDE;
     try { if (kw && kw.exclude) exclude = new RegExp(kw.exclude, 'i'); } catch (e) { /* 用預設 */ }
     const t0 = Date.now();
-    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, errors: [], blocked: false, v: 4, offerStopped: false };
+    const scan = { ts: new Date().toISOString(), normal: {}, outlet: {}, watch: {}, brand: {}, errors: [], blocked: false, v: 4, offerStopped: false };
     const flashMin = Number(kw && kw.flashMinPct) || 0.5;
     for (const q of normal) {
       if (scan.blocked) break;   // 被擋就停，不重試、不繞過
@@ -257,9 +293,15 @@
         .map((x) => ({ ...x, grade: x.direct ? '' : '第三方賣家' }));
       await sleep(DELAY_MS);
     }
+    // 品牌館：整館翻頁。卡片上沒有「酷澎直售」也沒有倒數結束時間，所以全部收，後端用劃線價折扣判斷
+    for (const b of (kw && kw.brands) || []) {
+      if (scan.blocked) break;
+      scan.brand[b.name] = await brandShop(b, scan, exclude);
+    }
     scan.sec = Math.round((Date.now() - t0) / 1000);
     // 全部頁面都沒拿到商品（不是被擋）時視為異常，不要當成正常的一天
-    const total = Object.values(scan.normal).flat().length + Object.values(scan.outlet).flat().length + Object.values(scan.watch).flat().length;
+    const total = Object.values(scan.normal).flat().length + Object.values(scan.outlet).flat().length + Object.values(scan.watch).flat().length +
+      Object.values(scan.brand).flat().length;
     scan.empty = total === 0;
     return scan;
   }
@@ -271,13 +313,13 @@
 
   async function runHere(force) {
     if (!isConfigured()) { finish('酷澎雷達：還沒設定 SECRET（選單「酷澎雷達：設定」）', 'warn'); return; }
-    if (!force && Date.now() - GM_getValue('runningSince', 0) < 10 * 60000) return;
+    if (!force && Date.now() - GM_getValue('runningSince', 0) < 20 * 60000) return;
     GM_setValue('runningSince', Date.now());
     try {
       const c = await gas({ action: 'claim', force: !!force });
       if (!c.ok) { finish('酷澎雷達：連不到 Apps Script（' + (c.error || '未知錯誤') + '）', 'warn'); return; }
       if (!c.run) { if (c.reason === 'done') GM_setValue('doneDate', today()); GM_setValue('lastResult', { msg: '', at: Date.now() }); return; }
-      toast('酷澎雷達：掃描中，約 2 分鐘，請先不要關閉這個分頁…');
+      toast('酷澎雷達：掃描中，約 5 分鐘，請先不要關閉這個分頁…');
       await sleep(WARMUP_MS);
       const scan = await scanAll(c.keywords);
       if (scan.empty && !scan.blocked) {
@@ -295,7 +337,7 @@
       if (scan.blocked) finish('酷澎雷達：今天被酷澎擋下，已停止，明天再試', 'warn');
       else if (r.firstRun) finish(`酷澎雷達：首次掃描完成，記錄 ${r.normal} 件商品、${r.outlet} 筆福利品，開始累積價格歷史`);
       else if (r.hits > 0) finish(`酷澎雷達：發現 ${r.hits} 件好康，點這裡看儀表板`, 'hit');
-      else finish(force ? `酷澎雷達：掃描完成（${r.normal} 件＋福利品 ${r.outlet} 筆＋追蹤 ${r.watch || 0} 件），今天沒有新好康` : '');
+      else finish(force ? `酷澎雷達：掃描完成（${r.normal} 件＋福利品 ${r.outlet} 筆＋追蹤 ${r.watch || 0} 件，其中品牌館 ${r.brand || 0} 件），今天沒有新好康` : '');
     } catch (e) {
       finish('酷澎雷達：掃描時出錯（' + (e && e.message || e) + '），稍後會再試', 'warn');
     } finally {
@@ -309,7 +351,7 @@
     if (!force && Date.now() - GM_getValue('tabOpenedAt', 0) < TAB_TIMEOUT_MS) return; // 已有分頁在跑
     const openedAt = Date.now();
     GM_setValue('tabOpenedAt', openedAt);
-    if (force) toast('酷澎雷達：在背景開啟酷澎分頁掃描，約 2 分鐘…');
+    if (force) toast('酷澎雷達：在背景開啟酷澎分頁掃描，約 5 分鐘…');
     const tab = GM_openInTab(COUPANG + '/' + (force ? HASH_FORCE : HASH_AUTO), { active: false, insert: true, setParent: true });
     const timer = setInterval(() => {
       const res = GM_getValue('lastResult', null);

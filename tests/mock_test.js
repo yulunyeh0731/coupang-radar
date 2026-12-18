@@ -111,7 +111,7 @@ const post = (body) => JSON.parse(ctx.doPost({ postData: { contents: JSON.string
 ctx.setup();
 sheets['規則'].data.find((x) => x[0] === 'EMAIL')[1] = 1; // 既有測試都在寄信開啟下跑
 assert.ok(props.SECRET && props.SECRET.length >= 16);
-assert.deepStrictEqual(Object.keys(sheets).sort(), ['history', 'items', 'runs', '規則', '關鍵字', '追蹤清單'].sort());
+assert.deepStrictEqual(Object.keys(sheets).sort(), ['history', 'items', 'runs', '規則', '關鍵字', '追蹤清單', '品牌館'].sort());
 assert.ok(sheets['規則'].data.some((r) => r[0] === 'OUTLET_MIN_SAVE'));
 assert.strictEqual(sheets['關鍵字'].data.length, 1 + 15 + 12);
 // claim 會回傳關鍵字清單
@@ -204,10 +204,10 @@ assert.strictEqual(post({ action: 'claim', device: '公司' }).run, false);
 // force 重跑
 assert.strictEqual(post({ action: 'claim', device: '公司', force: true }).run, true);
 
-// 認領逾時：claim 後 11 分鐘沒交 → 別台可接手
+// 認領逾時：claim 後 21 分鐘沒交 → 別台可接手（3.9 起逾時 20 分鐘）
 FAKE = '2026-12-30';
 assert.ok(post({ action: 'claim', device: '公司' }).run);
-const rr = sheets.runs.data.at(-1); rr[2] = new Date(Date.now() - 11 * 60000).toISOString();
+const rr = sheets.runs.data.at(-1); rr[2] = new Date(Date.now() - 21 * 60000).toISOString();
 assert.ok(post({ action: 'claim', device: '家裡' }).run, 'stale claim can be taken over');
 
 // 儀表板資料
@@ -306,6 +306,54 @@ assert.strictEqual(fi.flashEnd, 0, 'flash cleared after sale ends');
 FAKE = '2027-01-14'; assert.ok(post({ action: 'claim', device: '公司' }).run);
 r = post({ action: 'submit', device: '公司', scan: { ts: 'x', sec: 1, errors: [], blocked: false, outlet: {}, normal: { 'HARIO 濾杯': [mk(610000000000001, 300, { ref: 900 })] } } });
 assert.ok(r.ok); assert.strictEqual(r.hits, 0, 'no flashEnd → no flash hit');
+// ---------- 3.9 品牌館 ----------
+// 品牌館分頁：預設 5 個品牌，claim 回傳方式和排序；啟用寫 0 的不掃
+assert.ok(sheets['品牌館'], '品牌館 tab created');
+kc = post({ action: 'claim', device: '公司', force: true });
+const bh = kc.keywords.brands.find((b) => b.name === 'HARIO 好璃奧');
+assert.deepStrictEqual(JSON.parse(JSON.stringify(bh)), { name: 'HARIO 好璃奧', cat: '咖啡器具', mode: 'brandshop', sorts: ['salePriceAsc', 'salePriceDesc'] });
+assert.deepStrictEqual(kc.keywords.brands.find((b) => b.name === 'KINTO').sorts, ['']);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(kc.keywords.brands.find((b) => b.name === 'Kalita'))), { name: 'Kalita', cat: '咖啡器具', mode: 'search', sorts: ['salePriceAsc'] });
+sheets['品牌館'].data.find((x) => x[0] === 'CAFEC')[2] = 0;
+kc = post({ action: 'claim', device: '公司', force: true });
+assert.strictEqual(kc.keywords.brands.some((b) => b.name === 'CAFEC'), false, 'disabled brand skipped');
+assert.ok(sheets['規則'].data.some((x) => x[0] === 'BRAND_SALE_PCT' && x[1] === 0.5), 'BRAND_SALE_PCT added to 規則');
+// 品牌館：比劃線價便宜 ≥ 50% 第一天就列出；40% 不算；關鍵字掃描已有的同一件不重複
+const bscan = (mui) => ({ ts: 'x', sec: 1, errors: [], blocked: false, outlet: {},
+  normal: { 'HARIO 濾杯': [mk(610000000000001, 300, { ref: 900 })] },
+  brand: { KINTO: [mk(720000000000001, mui, { ref: 905, name: 'KINTO MUI 杯盤組 咖啡棕', direct: false }),
+                   mk(720000000000002, 600, { ref: 1000 }),
+                   mk(610000000000001, 300, { ref: 900 })] } });
+mails.length = 0;
+FAKE = '2027-01-15'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+r = post({ action: 'submit', device: '公司', scan: bscan(362) });
+assert.strictEqual(r.hits, 1, 'MUI −60% only: ' + JSON.stringify(r));
+assert.strictEqual(r.brand, 2, 'brand count excludes item already seen in keyword scan');
+assert.match(mails[0].htmlBody, /品牌館特價 −60%/);
+const muiRow = sheets.items.data.find((x) => x[0] === 'normal:720000000000001');
+assert.strictEqual(muiRow[3], '杯子'); assert.strictEqual(muiRow[4], '品牌:KINTO');
+let bd = ctx.getDashboardData();
+assert.strictEqual(bd.brandSalePct, 0.5);
+assert.strictEqual(bd.items.find((x) => x.key === 'normal:720000000000001').hitReason, '品牌館特價 −60%');
+// history 只在變價時寫：隔兩天同價 → 不新增；第四天變價 → 加一筆；儀表板補成每天一個點
+const hcount = (k) => sheets.history.data.filter((x) => x[1] === k).length;
+assert.strictEqual(hcount('normal:720000000000001'), 1);
+for (const dd of ['2027-01-16', '2027-01-17']) {
+  FAKE = dd; assert.ok(post({ action: 'claim', device: '公司' }).run);
+  r = post({ action: 'submit', device: '公司', scan: bscan(362) });
+  assert.strictEqual(r.hits, 0, 'no repeat at same price');
+}
+assert.strictEqual(hcount('normal:720000000000001'), 1, 'unchanged price writes no history');
+FAKE = '2027-01-18'; assert.ok(post({ action: 'claim', device: '公司' }).run);
+r = post({ action: 'submit', device: '公司', scan: bscan(905) });
+assert.strictEqual(hcount('normal:720000000000001'), 2, 'price change writes history');
+bd = ctx.getDashboardData();
+const mi = bd.items.find((x) => x.key === 'normal:720000000000001');
+assert.strictEqual(JSON.stringify(mi.spark), '[362,362,362,905]', 'spark filled daily');
+assert.strictEqual(mi.typPrice, 362, 'median of filled days (3 days at 362, 1 at 905)');
+// 同一天重掃同價不會多寫
+r = post({ action: 'submit', device: '公司', scan: bscan(905) });
+assert.strictEqual(hcount('normal:720000000000001'), 2);
 console.log('items rows:', sheets.items.data.length - 1, '| history rows:', sheets.history.data.length - 1, '| runs:', sheets.runs.data.length - 1);
 console.log('dashboard items:', d.items.length, '| sample:', JSON.stringify(a).slice(0, 200));
 console.log('ALL TESTS PASSED');

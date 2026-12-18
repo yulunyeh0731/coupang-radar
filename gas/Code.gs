@@ -27,9 +27,10 @@ const RULES = {
   OUTLET_MIN_PCT: 0.15,   // 福利品比全新便宜至少 15%…
   OUTLET_MIN_SAVE: 1500,  // …或至少省 NT$1,500，才通知
   EMAIL: 0,               // 1 = 有好康時寄 Gmail，0 = 不寄（只在儀表板看）
-  CLAIM_MINUTES: 10,      // 掃描認領逾時（分頁被關掉時，10 分鐘後可由別台重跑）
+  CLAIM_MINUTES: 20,      // 掃描認領逾時（分頁被關掉時，20 分鐘後可由別台重跑；3.9 加品牌館後整次約 5 分鐘）
   HISTORY_MAX_ROWS: 150000,
   FLASH_MIN_PCT: 0.5,     // 限時特價（搜尋結果上有倒數計時）比劃線價便宜至少 50%，不用等 7 天就列出
+  BRAND_SALE_PCT: 0.5,    // 品牌館商品比劃線價便宜至少 50% 就列出（品牌館卡片沒有倒數結束時間，分不出是不是限時）
 };
 
 const H = {
@@ -139,7 +140,7 @@ function submit_(scan, device) {
     const hits = [];
     const scanAt = new Date().toISOString();
     const seen = {};
-    let nNormal = 0, nOutlet = 0, nWatch = 0;
+    let nNormal = 0, nOutlet = 0, nWatch = 0, nBrand = 0;
 
     // always：新福利品、重新上架一律通知（代表有新的一件可買）
     const markHit = (r, reason, price, always) => {
@@ -165,10 +166,16 @@ function submit_(scan, device) {
       const price = Number(kind === 'outlet' ? (v4 ? x.outletPrice : x.condLow) : x.price);
       if (!(price > 10)) return;
       if (kind === 'outlet') nOutlet++; else if (kind === 'normal') nNormal++; else nWatch++;
+      const isBrand = String(kw).indexOf(BRAND_PREFIX) === 0;
+      if (isBrand) nBrand++;
       const newPrice = kind === 'outlet' ? (v4 ? Number(x.newPrice) || '' : Number(x.price) || '') : '';
       const newState = kind === 'outlet' ? (v4 ? String(x.newState) : '') : '';
       const ref = kind === 'outlet' ? '' : (x.ref || '');   // 福利品卡片上的劃線價是預設那筆的原價，不記
-      hist.push([date, key, price, newPrice, ref]);
+      // history 只在價格（或全新價、劃線價）跟上次不同時才寫；儀表板會把沒寫的日子補成上一次的價格
+      const old = idx[key] === undefined ? null : rows[idx[key]];
+      if (!old || Number(old[C.lastPrice]) !== price || String(old[C.newPrice]) !== String(newPrice) || String(old[C.ref]) !== String(ref)) {
+        hist.push([date, key, price, newPrice, ref]);
+      }
 
       let r;
       let reason = '';
@@ -227,6 +234,9 @@ function submit_(scan, device) {
       r[C.flashEnd] = flashEnd;
       const fp = flashEnd && Number(ref) > price ? (Number(ref) - price) / Number(ref) : 0;
       if (!reason && fp >= RULES.FLASH_MIN_PCT) reason = '限時特價 −' + Math.round(fp * 100) + '%';
+      // 品牌館：卡片沒有倒數結束時間，比劃線價便宜夠多就列出
+      const bp = isBrand && Number(ref) > price ? (Number(ref) - price) / Number(ref) : 0;
+      if (!reason && bp >= RULES.BRAND_SALE_PCT) reason = '品牌館特價 −' + Math.round(bp * 100) + '%';
       if (reason && kind === 'outlet' && !outletWorth_(price, newPrice, newState)) reason = '';
       if (reason) markHit(r, reason, price, always);
     };
@@ -234,6 +244,8 @@ function submit_(scan, device) {
     Object.keys(scan.normal || {}).forEach((kw) => (scan.normal[kw] || []).forEach((x) => handle('normal', kw, x)));
     Object.keys(scan.outlet || {}).forEach((kw) => (scan.outlet[kw] || []).forEach((x) => handle('outlet', kw, x)));
     Object.keys(scan.watch || {}).forEach((kw) => (scan.watch[kw] || []).forEach((x) => handle('watch', kw, x)));
+    // 品牌館的商品算一般商品（同一件在關鍵字掃描已出現過就不重複），keyword 記成「品牌:品牌名」
+    Object.keys(scan.brand || {}).forEach((b) => (scan.brand[b] || []).forEach((x) => handle('normal', BRAND_PREFIX + b, x)));
 
     // 寫回 items
     const W = H.items.length;
@@ -281,7 +293,7 @@ function submit_(scan, device) {
         '偶爾發生是正常的；如果連續好幾天都這樣，再回來調整。\n\n儀表板：' + DASHBOARD_URL);
     }
     try { saveDash_(); } catch (err) { clearDash_(); }
-    return { ok: true, firstRun, hits: hits.length, normal: nNormal, outlet: nOutlet, watch: nWatch };
+    return { ok: true, firstRun, hits: hits.length, normal: nNormal, outlet: nOutlet, watch: nWatch, brand: nBrand };
   } finally {
     lock.releaseLock();
   }
@@ -329,12 +341,33 @@ function getDashboardData() {
   const items = getSheet_('items').getDataRange().getValues().slice(1).filter((r) => r[0]);
   const latestSeen = items.reduce((m, r) => { const d = fmtDate_(r[C.lastSeen]); return d > m ? d : m; }, '');
   const cutoff = addDays_(date, -45);
-  const spark = {};
+  // history 從 3.9 起只在變價時寫一筆，這裡把沒寫的日子補成上一次的價格（每天一個點），
+  // 45 天前的最後一筆當起點，補到這件商品最後一次出現的那天
+  const dayNo = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 86400000);
+  const dayStr = (n) => new Date(n * 86400000).toISOString().slice(0, 10);
+  const pts = {};
   getSheet_('history').getDataRange().getValues().slice(1).forEach((h) => {
     const d = fmtDate_(h[0]);
-    if (d < cutoff) return;
-    (spark[h[1]] = spark[h[1]] || {})[d] = Number(h[2]);
+    if (!d || !h[1]) return;
+    (pts[h[1]] = pts[h[1]] || {})[d] = Number(h[2]);
   });
+  const cutNo = dayNo(cutoff);
+  const fill = (key, until) => {
+    const p = pts[key];
+    if (!p) return {};
+    const ds = Object.keys(p).sort();
+    let i = 0, val = null;
+    while (i < ds.length && ds[i] < cutoff) { val = p[ds[i]]; i++; }
+    const start = val !== null ? cutNo : dayNo(ds[i] || cutoff);
+    const end = Math.min(dayNo(until || date), dayNo(date));
+    const out = {};
+    for (let n = start; n <= end; n++) {
+      const d = dayStr(n);
+      if (d in p) val = p[d];
+      if (val !== null) out[d] = val;
+    }
+    return out;
+  };
   const cut30 = addDays_(date, -30);
   const median = (v) => { if (!v.length) return 0; const a = v.slice().sort((x, y) => x - y); const m = Math.floor(a.length / 2); return a.length % 2 ? a[m] : Math.round((a[m - 1] + a[m]) / 2); };
   const latestAt = items.reduce((m, r) => { const t = String(r[C.seenAt] || ''); return t > m ? t : m; }, '');
@@ -349,6 +382,7 @@ function getDashboardData() {
     outletMinPct: RULES.OUTLET_MIN_PCT,
     outletMinSave: RULES.OUTLET_MIN_SAVE,
     flashMinPct: RULES.FLASH_MIN_PCT,
+    brandSalePct: RULES.BRAND_SALE_PCT,
     watch: Object.keys(WATCH).map((q) => ({ q, must: WATCH[q].must.join(' '), target: WATCH[q].target, note: WATCH[q].note })),
     lastRun: last ? {
       date: fmtDate_(last[0]), status: String(last[1]), finishedAt: fmtTime_(last[3]), device: String(last[4]),
@@ -357,7 +391,7 @@ function getDashboardData() {
     items: items
       .filter((r) => latestSeen && daysBetween_(fmtDate_(r[C.lastSeen]), latestSeen) <= 1)
       .map((r) => {
-        const sp = spark[r[C.key]] || {};
+        const sp = fill(String(r[C.key]), fmtDate_(r[C.lastSeen]));
         const days30 = Object.keys(sp).filter((d) => d >= cut30).map((d) => sp[d]);
         const seenAt = String(r[C.seenAt] || '');
         const kind = String(r[C.kind]);
@@ -431,7 +465,7 @@ function clearDash_() {
 // 在「關鍵字」「規則」「追蹤清單」分頁改設定時，清掉快取，下次打開儀表板重算
 function onEdit(e) {
   const n = e && e.range && e.range.getSheet().getName();
-  if (n === '關鍵字' || n === '規則' || n === '追蹤清單') clearDash_();
+  if (n === '關鍵字' || n === '規則' || n === '追蹤清單' || n === '品牌館') clearDash_();
 }
 
 // history 同一天同一件只留一筆（同一天重掃時用新價格蓋掉舊的）
@@ -520,6 +554,16 @@ function addDays_(d, n) {
 const DEFAULT_OUTLET = ['咖啡機', '磨豆機', '濾杯', '手沖壺', '日本 咖啡杯', '日本 馬克杯', '日本 玻璃杯', '吹風機', '電動牙刷', '吸塵器', '滑鼠', '鍵盤'];
 const DEFAULT_EXCLUDE = '筆電|筆記型電腦|Laptop|iPad|平板|嬰|幼兒|兒童|寶寶';
 const WATCH = {};   // 追蹤清單：關鍵字 → { must: [...], target, note }
+const BRAND_PREFIX = '品牌:';   // 品牌館商品的 keyword 欄寫成「品牌:KINTO」
+const SORTS = { '價格低': 'salePriceAsc', '價格高': 'salePriceDesc', '熱銷': 'saleCountDesc', '最新': 'latestAsc' };
+// 品牌名、分類、啟用、方式（品牌館／搜尋）、排序、備註（2026-12-18 實測：只有 HARIO、KINTO 有品牌館）
+const DEFAULT_BRANDS = [
+  ['HARIO 好璃奧', '咖啡器具', 1, '品牌館', '價格低 價格高', '酷澎品牌館最多給 17 頁（約 1,020 件），用兩種排序各翻一次'],
+  ['KINTO', '杯子', 1, '品牌館', '', '整館約 12 頁'],
+  ['Kalita', '咖啡器具', 1, '搜尋', '價格低', '酷澎沒有這個品牌館，搜尋最便宜的一頁（約 60 件）'],
+  ['ORIGAMI', '咖啡器具', 1, '搜尋', '價格低', '酷澎沒有這個品牌館，搜尋最便宜的一頁（約 60 件）'],
+  ['CAFEC', '咖啡器具', 1, '搜尋', '價格低', '酷澎沒有這個品牌館，搜尋最便宜的一頁（約 60 件）'],
+];
 const DEFAULT_WATCH = [
   ['Razer DeathAdder V3', 'DeathAdder V3', '', '想買，等降價'],
   ['Razer DeathAdder V4', 'DeathAdder V4', '', '想買，等降價'],
@@ -534,6 +578,7 @@ const RULE_NOTES = {
   OUTLET_MIN_PCT: '福利品比全新便宜至少這個比例才通知（0.15 = 15%）',
   OUTLET_MIN_SAVE: '或比全新至少省這麼多錢（NT$）也通知；兩個條件任一達到即可',
   FLASH_MIN_PCT: '限時特價（有倒數計時）比劃線價便宜至少這個比例，就立刻列出（0.5 = 5 折以下）',
+  BRAND_SALE_PCT: '品牌館商品比劃線價便宜至少這個比例，就立刻列出（0.5 = 5 折以下；品牌館看不出是不是限時）',
   EMAIL: '有好康時寄 Gmail 通知：1 = 寄，0 = 不寄（只在儀表板看）',
   EXCLUDE: '商品名含這些字就不記錄，用 | 分隔',
 };
@@ -563,6 +608,17 @@ function setupConfig_() {
   const add = Object.keys(RULE_NOTES).filter((k) => have.indexOf(k) < 0)
     .map((k) => [k, k === 'EXCLUDE' ? DEFAULT_EXCLUDE : RULES[k], RULE_NOTES[k]]);
   if (add.length) appendRows_(ruleSh, add);
+  if (!ss.getSheetByName('品牌館')) {
+    const sh = ss.insertSheet('品牌館');
+    const rows = [['品牌名（品牌館要跟酷澎商品頁藍字一模一樣）', '分類', '啟用（1／0）', '方式（品牌館／搜尋）',
+      '排序（價格低、價格高、熱銷、最新，可寫多個，空白＝預設）', '備註']].concat(DEFAULT_BRANDS);
+    sh.getRange(1, 1, rows.length, 6).setValues(rows);
+    sh.getRange(1, 1, 1, 6).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(1, 220);
+    sh.setColumnWidth(5, 300);
+    sh.setColumnWidth(6, 380);
+  }
   if (!ss.getSheetByName('追蹤清單')) {
     const sh = ss.insertSheet('追蹤清單', 0);
     const rows = [['搜尋關鍵字', '商品名稱要包含（空白分隔，可留空）', '目標價（到這個價以下就通知，可留空）', '備註']];
@@ -590,7 +646,7 @@ function outletWorth_(price, newPrice, newState) {
 function loadConfig_() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   setupConfig_(); // 舊試算表自動補上新分頁、新規則
-  const cfg = { normal: [], outlet: [], watch: [], exclude: DEFAULT_EXCLUDE };
+  const cfg = { normal: [], outlet: [], watch: [], brands: [], exclude: DEFAULT_EXCLUDE };
   const kwSh = ss.getSheetByName('關鍵字');
   if (kwSh) {
     Object.keys(CAT).forEach((k) => delete CAT[k]);
@@ -614,6 +670,18 @@ function loadConfig_() {
       const target = Number(String(r[2] || '').replace(/[^\d.]/g, '')) || 0;
       WATCH[q] = { must, target, note: String(r[3] || '') };
       cfg.watch.push({ q, must });
+    });
+  }
+  const bSh = ss.getSheetByName('品牌館');
+  if (bSh) {
+    bSh.getDataRange().getValues().slice(1).forEach((r) => {
+      const name = String(r[0] || '').trim();
+      if (!name || String(r[2]).trim() === '0') return;   // 啟用欄寫 0 就不掃
+      const cat = String(r[1] || '').trim() || '其他';
+      const mode = /搜尋/.test(String(r[3])) ? 'search' : 'brandshop';
+      const sorts = String(r[4] || '').split(/[\s,，、／/]+/).map((t) => SORTS[t.trim()]).filter(Boolean);
+      cfg.brands.push({ name, cat, mode, sorts: sorts.length ? sorts : (mode === 'search' ? ['salePriceAsc'] : ['']) });
+      CAT[BRAND_PREFIX + name] = cat;
     });
   }
   const ruleSh = ss.getSheetByName('規則');

@@ -393,6 +393,27 @@ assert.ok(ma > 0, 'MISSED_ALERT in 規則'); ruleRows[ma][1] = 0;
 FAKE = '2027-02-03'; H8(8); ctx.checkMissed(); assert.strictEqual(mails.length, 2, 'MISSED_ALERT 0 → no mail');
 ruleRows[ma][1] = 1; ctx.__HOUR = null; SLOT = '早上';
 
+// ---------- 搜尋方式的品牌：商品名要含品牌名或別名才收（品牌館方式不套用） ----------
+const kal = sheets['品牌館'].data.find((x) => x[0] === 'Kalita');
+assert.ok(String(sheets['品牌館'].data[0][6]).startsWith('別名'), 'alias header added');
+kal[6] = 'カリタ｜卡莉塔';
+FAKE = '2027-03-01'; SLOT = '早上';
+assert.ok(post({ action: 'claim', device: '公司' }).run);
+r = post({ action: 'submit', device: '公司', scan: { ts: 'x', sec: 1, errors: [], blocked: false, outlet: {}, normal: {},
+  brand: { Kalita: [mk(730000000000001, 500, { ref: 600, name: 'KALITA 手沖濾杯 102' }),
+                    mk(730000000000002, 50, { ref: 100, name: '星星摺紙 100張' }),
+                    mk(730000000000003, 800, { ref: 900, name: 'カリタ 細口壺' }),
+                    mk(730000000000004, 700, { ref: 900, name: '卡 莉塔 磨豆機' })],
+           KINTO: [mk(730000000000005, 300, { ref: 400, name: 'Zebrang 杯子' })] } } });
+assert.ok(r.ok);
+assert.strictEqual(r.offBrand, 1, 'only the origami-paper item dropped: ' + JSON.stringify(r));
+const has = (id) => sheets.items.data.some((x) => x[0] === 'normal:' + id);
+assert.ok(has(730000000000001), 'brand name, case-insensitive');
+assert.ok(!has(730000000000002), 'off-brand dropped');
+assert.ok(has(730000000000003), 'alias match');
+assert.ok(has(730000000000004), 'spaces ignored');
+assert.ok(has(730000000000005), 'brand-shop mode not filtered');
+
 console.log('items rows:', sheets.items.data.length - 1, '| history rows:', sheets.history.data.length - 1, '| runs:', sheets.runs.data.length - 1);
 console.log('dashboard items:', d.items.length, '| sample:', JSON.stringify(a).slice(0, 200));
 console.log('ALL TESTS PASSED');

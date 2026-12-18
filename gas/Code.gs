@@ -288,7 +288,11 @@ function submit_(scan, device) {
     Object.keys(scan.outlet || {}).forEach((kw) => (scan.outlet[kw] || []).forEach((x) => handle('outlet', kw, x)));
     Object.keys(scan.watch || {}).forEach((kw) => (scan.watch[kw] || []).forEach((x) => handle('watch', kw, x)));
     // 品牌館的商品算一般商品（同一件在關鍵字掃描已出現過就不重複），keyword 記成「品牌:品牌名」
-    Object.keys(scan.brand || {}).forEach((b) => (scan.brand[b] || []).forEach((x) => handle('normal', BRAND_PREFIX + b, x)));
+    let offBrand = 0;
+    Object.keys(scan.brand || {}).forEach((b) => (scan.brand[b] || []).forEach((x) => {
+      if (!brandNameOk_(b, x.name)) { offBrand++; return; }   // 搜尋撈到的別牌商品不收
+      handle('normal', BRAND_PREFIX + b, x);
+    }));
 
     // 寫回 items
     const W = H.items.length;
@@ -337,7 +341,7 @@ function submit_(scan, device) {
         '偶爾發生是正常的；如果連續好幾天都這樣，再回來調整。\n\n儀表板：' + DASHBOARD_URL);
     }
     try { saveDash_(); } catch (err) { clearDash_(); }
-    return { ok: true, firstRun, hits: hits.length, normal: nNormal, outlet: nOutlet, watch: nWatch, brand: nBrand };
+    return { ok: true, firstRun, hits: hits.length, normal: nNormal, outlet: nOutlet, watch: nWatch, brand: nBrand, offBrand };
   } finally {
     lock.releaseLock();
   }
@@ -598,7 +602,17 @@ function addDays_(d, n) {
 const DEFAULT_OUTLET = ['咖啡機', '磨豆機', '濾杯', '手沖壺', '日本 咖啡杯', '日本 馬克杯', '日本 玻璃杯', '吹風機', '電動牙刷', '吸塵器', '滑鼠', '鍵盤'];
 const DEFAULT_EXCLUDE = '筆電|筆記型電腦|Laptop|iPad|平板|嬰|幼兒|兒童|寶寶';
 const WATCH = {};   // 追蹤清單：關鍵字 → { must: [...], target, note }
-const BRAND_PREFIX = '品牌:';   // 品牌館商品的 keyword 欄寫成「品牌:KINTO」
+const BRAND_PREFIX = '品牌:';
+// 搜尋方式的品牌：商品名要含品牌名或任一別名才收（12/18 搜 ORIGAMI 撈到一堆摺紙）。品牌館方式不套用（HARIO 館有 Zebrang 等子品牌）
+const BRAND_MATCH = {};
+const BRAND_ALIAS_HEADER = '別名（搜尋方式用：商品名要含品牌名或這裡任一個名字才收，多個用 | 分隔）';
+const normName_ = (t) => String(t || '').toLowerCase().replace(/[\s\u3000]+/g, '');
+function brandNameOk_(brand, name) {
+  const keys = BRAND_MATCH[brand];
+  if (!keys) return true;
+  const n = normName_(name);
+  return keys.some((k) => k && n.indexOf(k) >= 0);
+}   // 品牌館商品的 keyword 欄寫成「品牌:KINTO」
 const SORTS = { '價格低': 'salePriceAsc', '價格高': 'salePriceDesc', '熱銷': 'saleCountDesc', '最新': 'latestAsc' };
 // 品牌名、分類、啟用、方式（品牌館／搜尋）、排序、備註（2026-12-18 實測：只有 HARIO、KINTO 有品牌館）
 const DEFAULT_BRANDS = [
@@ -653,12 +667,17 @@ function setupConfig_() {
   const add = Object.keys(RULE_NOTES).filter((k) => have.indexOf(k) < 0)
     .map((k) => [k, k === 'EXCLUDE' ? DEFAULT_EXCLUDE : RULES[k], RULE_NOTES[k]]);
   if (add.length) appendRows_(ruleSh, add);
+  const oldB = ss.getSheetByName('品牌館');
+  if (oldB && String(oldB.getRange(1, 7).getValue()) !== BRAND_ALIAS_HEADER) {
+    oldB.getRange(1, 7).setValue(BRAND_ALIAS_HEADER).setFontWeight('bold'); // 3.10 之後補上別名欄
+  }
   if (!ss.getSheetByName('品牌館')) {
     const sh = ss.insertSheet('品牌館');
     const rows = [['品牌名（品牌館要跟酷澎商品頁藍字一模一樣）', '分類', '啟用（1／0）', '方式（品牌館／搜尋）',
       '排序（價格低、價格高、熱銷、最新，可寫多個，空白＝預設）', '備註']].concat(DEFAULT_BRANDS);
     sh.getRange(1, 1, rows.length, 6).setValues(rows);
-    sh.getRange(1, 1, 1, 6).setFontWeight('bold');
+    sh.getRange(1, 7).setValue(BRAND_ALIAS_HEADER);
+    sh.getRange(1, 1, 1, 7).setFontWeight('bold');
     sh.setFrozenRows(1);
     sh.setColumnWidth(1, 220);
     sh.setColumnWidth(5, 300);
@@ -718,6 +737,7 @@ function loadConfig_() {
     });
   }
   const bSh = ss.getSheetByName('品牌館');
+  Object.keys(BRAND_MATCH).forEach((k) => delete BRAND_MATCH[k]);
   if (bSh) {
     bSh.getDataRange().getValues().slice(1).forEach((r) => {
       const name = String(r[0] || '').trim();
@@ -726,6 +746,9 @@ function loadConfig_() {
       const mode = /搜尋/.test(String(r[3])) ? 'search' : 'brandshop';
       const sorts = String(r[4] || '').split(/[\s,，、／/]+/).map((t) => SORTS[t.trim()]).filter(Boolean);
       cfg.brands.push({ name, cat, mode, sorts: sorts.length ? sorts : (mode === 'search' ? ['salePriceAsc'] : ['']) });
+      if (mode === 'search') {
+        BRAND_MATCH[name] = [name].concat(String(r[6] || '').split(/[|｜]/)).map(normName_).filter(Boolean);
+      }
       CAT[BRAND_PREFIX + name] = cat;
     });
   }
